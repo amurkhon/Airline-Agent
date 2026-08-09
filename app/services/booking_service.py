@@ -1,1 +1,145 @@
-# Placeholder: business logic for creating, looking up, and cancelling bookings.
+"""Business logic for looking up, creating, and cancelling bookings."""
+
+from datetime import UTC, datetime
+from typing import Optional
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.models import Booking, Flight, Passenger
+
+
+async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
+    pnr_code = pnr_code.strip().upper()
+    stmt = (
+        select(Booking)
+        .where(Booking.pnr_code == pnr_code)
+        .options(
+            selectinload(Booking.passenger),
+            selectinload(Booking.flight).selectinload(Flight.origin_airport),
+            selectinload(Booking.flight).selectinload(Flight.destination_airport),
+        )
+    )
+    result = await db.execute(stmt)
+    booking = result.scalar_one_or_none()
+    if booking is None:
+        return None
+
+    return {
+        "pnr_code": booking.pnr_code,
+        "status": booking.status,
+        "passenger": {
+            "first_name": booking.passenger.first_name,
+            "last_name": booking.passenger.last_name,
+            "email": booking.passenger.email,
+            "passport_no": booking.passenger.passport_no,
+        },
+        "flight": {
+            "flight_number": booking.flight.flight_number,
+            "origin": booking.flight.origin,
+            "origin_city": booking.flight.origin_airport.city,
+            "destination": booking.flight.destination,
+            "destination_city": booking.flight.destination_airport.city,
+            "departure_time": booking.flight.departure_time.isoformat(),
+            "arrival_time": booking.flight.arrival_time.isoformat(),
+            "status": booking.flight.status,
+        },
+        "fare_class": booking.fare_class,
+        "seat_number": booking.seat_number,
+        "baggage_kg": booking.baggage_kg,
+        "total_price": float(booking.total_price) if booking.total_price is not None else None,
+        "booked_at": booking.booked_at.isoformat(),
+    }
+
+
+async def cancel_booking(db: AsyncSession, pnr_code: str) -> dict:
+    pnr_code = pnr_code.strip().upper()
+    stmt = select(Booking).where(Booking.pnr_code == pnr_code).options(selectinload(Booking.flight))
+    result = await db.execute(stmt)
+    booking = result.scalar_one_or_none()
+
+    if booking is None:
+        return {"success": False, "error": "Booking not found"}
+    if booking.status == "cancelled":
+        return {"success": False, "error": "Booking is already cancelled"}
+    if booking.flight.departure_time <= datetime.now(UTC):
+        return {"success": False, "error": "Cannot cancel — flight has already departed"}
+
+    booking.status = "cancelled"
+    booking.cancelled_at = datetime.now(UTC)
+    await db.commit()
+
+    return {
+        "success": True,
+        "pnr_code": booking.pnr_code,
+        "message": "Booking successfully cancelled",
+        "refund_amount": float(booking.total_price) if booking.total_price is not None else None,
+    }
+
+
+async def get_passenger_bookings(
+    db: AsyncSession, email: Optional[str] = None, passport_no: Optional[str] = None
+) -> Optional[dict]:
+    if not email and not passport_no:
+        return None
+
+    conditions = []
+    if email:
+        conditions.append(func.lower(Passenger.email) == email.strip().lower())
+    if passport_no:
+        conditions.append(func.upper(Passenger.passport_no) == passport_no.strip().upper())
+
+    result = await db.execute(select(Passenger).where(or_(*conditions)))
+    passenger = result.scalars().first()
+    if passenger is None:
+        return None
+
+    stmt = (
+        select(Booking)
+        .where(Booking.passenger_id == passenger.id)
+        .options(selectinload(Booking.flight))
+        .order_by(Booking.booked_at.desc())
+    )
+    result = await db.execute(stmt)
+    bookings = result.scalars().all()
+
+    return {
+        "passenger": {
+            "first_name": passenger.first_name,
+            "last_name": passenger.last_name,
+            "email": passenger.email,
+        },
+        "bookings": [
+            {
+                "pnr_code": b.pnr_code,
+                "flight_number": b.flight.flight_number,
+                "origin": b.flight.origin,
+                "destination": b.flight.destination,
+                "departure_time": b.flight.departure_time.isoformat(),
+                "fare_class": b.fare_class,
+                "status": b.status,
+            }
+            for b in bookings
+        ],
+    }
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    async def test():
+        from sqlalchemy import select as _select
+
+        from app.db.database import async_session
+
+        async with async_session() as db:
+            result = await db.execute(_select(Booking.pnr_code).limit(1))
+            sample_pnr = result.scalar_one_or_none()
+            if sample_pnr is None:
+                print("No bookings found — run `python -m app.db.seed` first.")
+            else:
+                booking = await get_booking(db, sample_pnr)
+                print(f"Booking {sample_pnr}: {booking}")
+
+    asyncio.run(test())
