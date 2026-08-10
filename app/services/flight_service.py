@@ -29,6 +29,14 @@ def _normalize_flight_number(flight_number: str) -> str:
     return f"{letters}-{digits}"
 
 
+def _local_departure(flight: Flight):
+    return flight.departure_time.astimezone(ZoneInfo(flight.origin_airport.timezone))
+
+
+def _local_arrival(flight: Flight):
+    return flight.arrival_time.astimezone(ZoneInfo(flight.destination_airport.timezone))
+
+
 def _flight_search_dict(flight: Flight) -> dict:
     return {
         "flight_number": flight.flight_number,
@@ -36,8 +44,8 @@ def _flight_search_dict(flight: Flight) -> dict:
         "origin_city": flight.origin_airport.city,
         "destination": flight.destination,
         "destination_city": flight.destination_airport.city,
-        "departure_time": flight.departure_time.isoformat(),
-        "arrival_time": flight.arrival_time.isoformat(),
+        "departure_time": _local_departure(flight).isoformat(),
+        "arrival_time": _local_arrival(flight).isoformat(),
         "aircraft": flight.aircraft,
         "status": flight.status,
         "economy_price": float(flight.economy_price) if flight.economy_price is not None else None,
@@ -54,8 +62,8 @@ def _flight_status_dict(flight: Flight) -> dict:
         "origin_city": flight.origin_airport.city,
         "destination": flight.destination,
         "destination_city": flight.destination_airport.city,
-        "departure_time": flight.departure_time.isoformat(),
-        "arrival_time": flight.arrival_time.isoformat(),
+        "departure_time": _local_departure(flight).isoformat(),
+        "arrival_time": _local_arrival(flight).isoformat(),
         "status": flight.status,
         "gate": flight.gate,
         "aircraft": flight.aircraft,

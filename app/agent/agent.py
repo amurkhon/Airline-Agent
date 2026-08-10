@@ -1,4 +1,5 @@
 import json
+import logging
 
 from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,10 +9,36 @@ from app.agent.prompts import get_system_prompt
 from app.agent.schemas import TOOLS
 from app.agent.tools import TOOL_HANDLERS
 
+logger = logging.getLogger(__name__)
+
 client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
 
 MODEL = "gpt-4o-mini"
 MAX_TOOL_ROUNDS = 5  # safety limit to prevent infinite tool call loops
+MAX_HISTORY_MESSAGES = 20  # temporary cap until Phase 3 server-side memory
+
+
+def _truncate_history(history: list[dict]) -> list[dict]:
+    """Cap conversation_history so it doesn't grow unbounded across turns.
+
+    Cuts on a user-turn boundary rather than at a fixed offset, so we never
+    strand a tool-result message without the assistant tool_calls message
+    that precedes it — OpenAI rejects messages lists with that gap.
+    """
+    if len(history) <= MAX_HISTORY_MESSAGES:
+        return history
+
+    trimmed = history[-MAX_HISTORY_MESSAGES:]
+    for i, message in enumerate(trimmed):
+        if message.get("role") == "user":
+            trimmed = trimmed[i:]
+            break
+
+    logger.warning(
+        "conversation_history exceeded %d messages (had %d) — truncated to %d",
+        MAX_HISTORY_MESSAGES, len(history), len(trimmed),
+    )
+    return trimmed
 
 
 async def run_agent(db: AsyncSession, user_message: str, conversation_history: list[dict] = None) -> dict:
@@ -38,7 +65,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
     messages = [{"role": "system", "content": get_system_prompt()}]
 
     if conversation_history:
-        messages.extend(conversation_history)
+        messages.extend(_truncate_history(conversation_history))
 
     messages.append({"role": "user", "content": user_message})
 
@@ -83,7 +110,10 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
 
                 if handler:
                     try:
-                        result = await handler(db, tool_args)
+                        if tool_name == "cancel_booking":
+                            result = await handler(db, tool_args, messages)
+                        else:
+                            result = await handler(db, tool_args)
                     except Exception as e:
                         result = json.dumps({"error": f"Tool execution failed: {str(e)}"})
                 else:

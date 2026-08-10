@@ -2,12 +2,21 @@
 
 from datetime import UTC, datetime
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models import Booking, Flight, Passenger
+
+
+def _local_departure(flight: Flight):
+    return flight.departure_time.astimezone(ZoneInfo(flight.origin_airport.timezone))
+
+
+def _local_arrival(flight: Flight):
+    return flight.arrival_time.astimezone(ZoneInfo(flight.destination_airport.timezone))
 
 
 async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
@@ -41,8 +50,8 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
             "origin_city": booking.flight.origin_airport.city,
             "destination": booking.flight.destination,
             "destination_city": booking.flight.destination_airport.city,
-            "departure_time": booking.flight.departure_time.isoformat(),
-            "arrival_time": booking.flight.arrival_time.isoformat(),
+            "departure_time": _local_departure(booking.flight).isoformat(),
+            "arrival_time": _local_arrival(booking.flight).isoformat(),
             "status": booking.flight.status,
         },
         "fare_class": booking.fare_class,
@@ -98,7 +107,7 @@ async def get_passenger_bookings(
     stmt = (
         select(Booking)
         .where(Booking.passenger_id == passenger.id)
-        .options(selectinload(Booking.flight))
+        .options(selectinload(Booking.flight).selectinload(Flight.origin_airport))
         .order_by(Booking.booked_at.desc())
     )
     result = await db.execute(stmt)
@@ -116,7 +125,7 @@ async def get_passenger_bookings(
                 "flight_number": b.flight.flight_number,
                 "origin": b.flight.origin,
                 "destination": b.flight.destination,
-                "departure_time": b.flight.departure_time.isoformat(),
+                "departure_time": _local_departure(b.flight).isoformat(),
                 "fare_class": b.fare_class,
                 "status": b.status,
             }

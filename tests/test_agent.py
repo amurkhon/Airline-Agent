@@ -1,0 +1,113 @@
+"""
+Automated test script for QanotSharq Agent.
+Run: python -m tests.test_agent
+
+Tests the agent through the FastAPI endpoint.
+Requires the server to be running on localhost:8000.
+"""
+import requests
+import json
+import sys
+
+BASE_URL = "http://localhost:8000"
+
+def test_chat(message: str, session_id: str = "test", history: list = None) -> dict:
+    """Send a chat message and return the response."""
+    payload = {
+        "message": message,
+        "session_id": session_id,
+        "conversation_history": history
+    }
+    resp = requests.post(f"{BASE_URL}/api/chat", json=payload)
+    if resp.status_code != 200:
+        print(f"  ERROR: Status {resp.status_code} — {resp.text}")
+        return None
+    return resp.json()
+
+def run_tests():
+    passed = 0
+    failed = 0
+    total = 0
+
+    tests = [
+        {
+            "name": "Health check",
+            "action": lambda: requests.get(BASE_URL).json(),
+            "check": lambda r: r.get("status") == "ok"
+        },
+        {
+            "name": "English greeting",
+            "action": lambda: test_chat("Hello!"),
+            "check": lambda r: r and len(r["response"]) > 20 and len(r["tool_calls_made"]) == 0
+        },
+        {
+            "name": "Uzbek greeting",
+            "action": lambda: test_chat("Assalomu alaykum!"),
+            "check": lambda r: r and len(r["response"]) > 20 and len(r["tool_calls_made"]) == 0
+        },
+        {
+            "name": "Korean greeting",
+            "action": lambda: test_chat("안녕하세요!"),
+            "check": lambda r: r and len(r["response"]) > 20 and len(r["tool_calls_made"]) == 0
+        },
+        {
+            "name": "Flight search uses tool",
+            "action": lambda: test_chat("Find flights from Tashkent to Seoul tomorrow"),
+            "check": lambda r: r and "search_flights" in r["tool_calls_made"]
+        },
+        {
+            "name": "Flight status uses tool",
+            "action": lambda: test_chat("Status of QS-101?"),
+            "check": lambda r: r and "get_flight_status" in r["tool_calls_made"]
+        },
+        {
+            "name": "Invalid PNR handled gracefully",
+            "action": lambda: test_chat("Check booking XXXXXX"),
+            "check": lambda r: r and "get_booking" in r["tool_calls_made"] and "not found" in r["response"].lower()
+        },
+        {
+            "name": "Airport listing works",
+            "action": lambda: requests.get(f"{BASE_URL}/api/flights/airports").json(),
+            "check": lambda r: isinstance(r, list) and len(r) == 10
+        },
+    ]
+
+    for test in tests:
+        total += 1
+        print(f"\n{'='*60}")
+        print(f"Test {total}: {test['name']}")
+        print(f"{'='*60}")
+
+        try:
+            result = test["action"]()
+            if test["check"](result):
+                print(f"  ✅ PASSED")
+                if isinstance(result, dict) and "response" in result:
+                    # Print first 200 chars of response
+                    print(f"  Response: {result['response'][:200]}...")
+                    print(f"  Tools: {result.get('tool_calls_made', [])}")
+                passed += 1
+            else:
+                print(f"  ❌ FAILED")
+                print(f"  Result: {json.dumps(result, indent=2, ensure_ascii=False)[:500]}")
+                failed += 1
+        except Exception as e:
+            print(f"  ❌ ERROR: {e}")
+            failed += 1
+
+    print(f"\n{'='*60}")
+    print(f"Results: {passed}/{total} passed, {failed} failed")
+    print(f"{'='*60}")
+
+    return failed == 0
+
+if __name__ == "__main__":
+    # Check server is running
+    try:
+        requests.get(BASE_URL)
+    except requests.ConnectionError:
+        print("ERROR: Server is not running. Start it with: uvicorn app.main:app --reload")
+        sys.exit(1)
+
+    success = run_tests()
+    sys.exit(0 if success else 1)
