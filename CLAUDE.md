@@ -59,7 +59,7 @@ Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
 3. Add the OpenAI function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
 
-`cancel_booking` is special-cased in `_execute_tool`: it also receives `messages`, and refuses unless `get_booking` was already called for the same PNR earlier in the conversation. That guards against the model skipping confirmation. It is **not** a security control, because `messages` includes client-supplied history.
+`cancel_booking` is special-cased in `_execute_tool`: it also receives `messages`, and refuses unless `get_booking` was called for the same PNR before the latest `user` message. A lookup in the same turn doesn't count, because the user hasn't seen the details or replied yet. That guards against the model skipping confirmation. It is **not** a security control, because `messages` includes client-supplied history.
 
 ### Services and models
 

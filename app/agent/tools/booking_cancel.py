@@ -6,15 +6,20 @@ from app.services.booking_service import cancel_booking
 
 
 def _already_looked_up(messages: list[dict] | None, pnr_code: str) -> bool:
-    """Require a prior get_booking call for this PNR earlier in the conversation.
+    """Require a get_booking call for this PNR before the user's latest message.
 
     Cancellation is irreversible, so this is a server-side backstop in case the
     model ever calls cancel_booking without first showing the user the booking
     and getting their confirmation, regardless of what the system prompt says.
+    A lookup made after the latest user message doesn't count: the user hasn't
+    had a chance to see it and reply yet.
     """
-    if not messages:
-        return False
-    for message in messages:
+    messages = messages or []
+    last_user_index = max(
+        (i for i, message in enumerate(messages) if message.get("role") == "user"),
+        default=0,  # no user message: nothing precedes it, so nothing counts
+    )
+    for message in messages[:last_user_index]:
         if message.get("role") != "assistant":
             continue
         for tool_call in message.get("tool_calls") or []:
@@ -36,9 +41,9 @@ async def handle_cancel_booking(db: AsyncSession, args: dict, messages: list[dic
     if not _already_looked_up(messages, pnr_code):
         return json.dumps({
             "error": (
-                "This booking hasn't been looked up yet in this conversation. Call get_booking "
-                "first, show the details to the user, and get their explicit confirmation before "
-                "cancelling."
+                "The user hasn't confirmed this cancellation yet. Call get_booking if you haven't, "
+                "show the details to the user, and wait for their explicit confirmation in a new "
+                "message before cancelling."
             ),
         })
 
