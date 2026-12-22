@@ -6,7 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and the OpenAI SDK.
 
-**Current state: early scaffold.** Nearly every file under `app/` beyond `main.py` and `config.py` is a one-line placeholder stub (e.g. `# Placeholder: SQLAlchemy model for a Booking (reference, passenger, flight, status).`) with no real implementation yet. There are no tests, no lint config, and no CI. When asked to build out a feature, check whether the target file is still a placeholder before assuming any existing behavior to preserve.
+**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migration, seed data, services, the agent loop, five tools, the system prompt, and the REST/chat routes are all real code. Phases 2–5 (RAG, memory, multi-model, production hardening) have not started. The `Conversation` model/table exists as Phase 3 groundwork but nothing reads or writes it yet.
+
+**Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
 ## Commands
 
@@ -16,50 +18,86 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # then fill in DATABASE_URL / OPENAI_API_KEY
 
-# Run the dev server
-uvicorn app.main:app --reload   # serves http://localhost:8000
-
-# Database migrations (Alembic)
-alembic revision --autogenerate -m "description"
+# Database (PostgreSQL must be running — the app refuses to start without it)
 alembic upgrade head
+python -m app.db.seed          # DESTRUCTIVE: deletes all rows in every table, then reseeds
+
+# Run the dev server
+uvicorn app.main:app --reload   # serves http://localhost:8000, docs at /docs
+
+# New migration after changing a model
+alembic revision --autogenerate -m "description"
 ```
 
-There is no configured lint, format, or test command yet — do not assume `pytest`, `ruff`, etc. are available unless you add and wire them up yourself.
+There is no lint, format, or pytest setup. Testing is manual:
+
+- `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens). Some checks are brittle on wording, e.g. the invalid-PNR test requires the literal words "not found" in the reply.
+- `python -m app.services.flight_service` / `python -m app.services.booking_service` — `__main__` smoke tests against the seeded DB.
+- `python -m app.agent.agent` — runs sample conversations through the real OpenAI API.
 
 ## Architecture
 
-Layout follows a standard layered FastAPI structure:
-
-- `app/main.py` — FastAPI app instance, CORS middleware, lifespan hook, router registration. All routers are mounted under the `/api` prefix.
-- `app/config.py` — `Settings` (pydantic-settings), loaded from `.env`. Required env vars: `DATABASE_URL`, `OPENAI_API_KEY`.
-- `app/api/routes/` — one router module per resource (`chat.py`, `flights.py`, `bookings.py`), each declaring its own `APIRouter` with a resource-specific prefix (e.g. `/bookings`) that combines with the global `/api` prefix from `main.py`.
-- `app/api/dependencies.py` — shared FastAPI `Depends()` providers (e.g. async DB session).
-- `app/services/` — business logic layer (`flight_service.py`, `booking_service.py`), called by routes and by agent tools; keeps DB/query logic out of route handlers.
-- `app/models/` — SQLAlchemy ORM models: `Airport`, `Flight`, `Booking`, `Passenger`.
-- `app/db/database.py` — async SQLAlchemy engine, session factory, declarative base.
-- `app/db/seed.py` — sample data seeding script.
-- `app/agent/` — the OpenAI tool-calling agent:
-  - `agent.py` — core orchestration loop (drives OpenAI tool calling, dispatches to `tools/`, produces the assistant's response).
-  - `prompts.py` — system prompts / templates.
-  - `schemas.py` — OpenAI tool/function-calling schema definitions.
-  - `tools/` — one module per callable tool: `flight_search.py`, `flight_status.py`, `booking_lookup.py`, `booking_cancel.py`. Tools call into `app/services/` for actual data access rather than querying the DB directly.
-- `alembic/` — DB migrations; `alembic/env.py` currently has `target_metadata = None` and needs to be wired to the SQLAlchemy models' metadata once models are implemented.
+Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each router adds its own prefix (`/chat`, `/flights`, `/bookings`). The lifespan hook runs `SELECT 1`, so startup fails fast if the DB is unreachable.
 
 ### Data flow
 
-`POST /api/chat` → chat route → agent orchestration loop (`agent.py`) → OpenAI tool-calling → dispatch to a tool in `agent/tools/` → tool calls the corresponding service in `app/services/` → service queries `app/models/` via the async DB session → response bubbles back up through the agent loop to the client.
+`POST /api/chat` → `run_agent()` in `app/agent/agent.py` → OpenAI chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text.
 
-### Roadmap context (from README)
+### Agent (`app/agent/`)
 
-The project is being built in phases: (1) tool-calling agent for flight search/status and booking lookup/cancel — in progress, (2) RAG over airline policies/FAQs via pgvector, (3) persistent conversation memory, (4) multi-model routing/fallback, (5) production hardening (observability, rate limiting, auth). Stack includes PostgreSQL + pgvector for future RAG/vector search, though pgvector isn't wired up yet.
+- **The API is stateless.** The client sends the full `conversation_history` (OpenAI message format) on every request and gets the updated history back. History is capped at `MAX_HISTORY_MESSAGES = 20`, cut on a user-turn boundary so a `tool` message is never orphaned from its `assistant` `tool_calls` message (OpenAI rejects that).
+- The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime and is never stored in the returned history.
+- Model is hardcoded: `MODEL = "gpt-4o-mini"`.
+- `run_agent` returns `response`, `conversation_history`, `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
+- `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
+
+### Tools
+
+Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `cancel_booking`. **Adding or changing a tool touches three places:**
+
+1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict) -> str`, returning a JSON string. Let exceptions propagate; `_execute_tool` handles them.
+2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
+3. Add the OpenAI function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
+
+`cancel_booking` is special-cased in `_execute_tool`: it also receives `messages`, and refuses unless `get_booking` was already called for the same PNR earlier in the conversation. That guards against the model skipping confirmation. It is **not** a security control, because `messages` includes client-supplied history.
+
+### Services and models
+
+- Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
+- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `Conversation` (unused). Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`.
+- Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
+
+## Conventions and gotchas
+
+- **Timezones:** all `DateTime` columns are timezone-aware and come back from Postgres as UTC. Always present times in the relevant airport's local zone (`_local_departure` / `_local_arrival`). "Flights on date X" means the *origin-local* calendar date. That filter currently runs in Python after loading all flights for the route; if you move it to SQL, use a UTC window computed from the origin timezone, not a naive date comparison.
+- **Normalization:** PNRs are upper-cased and stripped. Flight numbers are normalized to `QS-101` form (accepts `qs101`, `QS 101`, and so on).
+- **Anything a tool returns reaches the browser** via `tool_results`. Don't put PII the UI doesn't need into service dicts (`passport_no` is intentionally excluded from `get_booking`), and never put internal error text (`str(e)`) there.
+- **Error responses:** `/api/chat` returns a generic 500 message and logs the real exception. The `/api/flights` and `/api/bookings` REST routes are debug-only and return `200` with `{"error": ...}` rather than 4xx.
+- The system prompt's language rule (reply in the user's latest language: Uzbek, Korean, Russian, English, …) is the top-priority behavior. Keep it intact when editing prompts.
+
+## Known gaps (not yet addressed)
+
+- **No authentication.** A PNR alone is enough to view or cancel a booking, and an email alone lists all of that passenger's bookings.
+- The client fully controls `conversation_history`. It can forge tool calls (bypassing the cancel guard) or inject `role: "system"` messages. Moving history server-side (Phase 3, `Conversation` table) is the intended fix.
+- Cancellation refunds the full `total_price` with no fare rules, and there is no row lock against concurrent cancels.
+- No handling for OpenAI rate limits or timeouts beyond the generic 500. CORS is `allow_origins=["*"]` with credentials.
 
 ## Routes
 
-All routes are served under the `/api` prefix.
+| Method | Path                                 | Description                                         |
+|--------|--------------------------------------|-----------------------------------------------------|
+| GET    | `/`                                  | Health check                                        |
+| POST   | `/api/chat`                          | Converse with the AI assistant                      |
+| GET    | `/api/flights?origin=&destination=&date=` | Search flights (debug)                         |
+| GET    | `/api/flights/status/{flight_number}?date=` | Flight status (debug)                        |
+| GET    | `/api/flights/airports`              | List airports (debug)                               |
+| GET    | `/api/bookings?email=` or `?passport_no=` | A passenger's bookings (debug)                 |
+| GET    | `/api/bookings/{pnr_code}`           | Booking by PNR (debug)                              |
 
-| Method | Path            | Description                    |
-|--------|-----------------|---------------------------------|
-| GET    | `/`             | Health check                    |
-| POST   | `/api/chat`     | Converse with the AI assistant  |
-| GET    | `/api/flights`  | Search / list flights           |
-| GET    | `/api/bookings` | Look up bookings                |
+## Roadmap
+
+1. Tool-calling agent: flight search/status, booking lookup/cancel. **Done.**
+2. RAG over airline policies/FAQs via pgvector. Not started; pgvector isn't installed or in `requirements.txt`.
+3. Persistent conversation memory. Only the `Conversation` model exists.
+4. Multi-model routing/fallback.
+5. Production hardening: observability, rate limiting, auth.
