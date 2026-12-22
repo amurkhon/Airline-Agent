@@ -2,6 +2,3 @@ __pycache__/
 *.pyc
 .env
 .venv/
-
-# Keep the alembic versions folder but ignore generated migration files
-alembic/versions/*.py
