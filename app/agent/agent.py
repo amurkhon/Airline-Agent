@@ -130,7 +130,11 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
 
             for tool_call in assistant_message.tool_calls:
                 tool_name = tool_call.function.name
-                tools_used.append(tool_name)
+                # Unique names only: the model may call the same tool many times
+                # in one turn (e.g. search_flights once per date), and the UI
+                # renders one chip per entry. tool_results keeps every call.
+                if tool_name not in tools_used:
+                    tools_used.append(tool_name)
 
                 result = await _execute_tool(db, tool_name, tool_call.function.arguments, messages)
 

@@ -2,6 +2,7 @@ import json
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.prompts import FLIGHTS_SHOWN_NOTE
 from app.services.flight_service import get_flight_status
 
 
@@ -16,4 +17,4 @@ async def handle_get_flight_status(db: AsyncSession, args: dict) -> str:
             "message": f"Flight not found: {flight_number}.",
         })
 
-    return json.dumps(status, default=str)
+    return json.dumps({**status, "note": FLIGHTS_SHOWN_NOTE}, default=str)

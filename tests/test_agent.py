@@ -8,6 +8,7 @@ Requires the server to be running on localhost:8000.
 import requests
 import json
 import sys
+from datetime import date
 
 BASE_URL = "http://localhost:8000"
 
@@ -23,6 +24,18 @@ def test_chat(message: str, session_id: str = "test", history: list = None) -> d
         print(f"  ERROR: Status {resp.status_code} — {resp.text}")
         return None
     return resp.json()
+
+def tool_dates(result: dict) -> list:
+    """The `date` argument of every tool call the agent made."""
+    return [
+        json.loads(call["function"]["arguments"]).get("date")
+        for message in result["conversation_history"]
+        for call in message.get("tool_calls") or []
+    ]
+
+def next_january_5() -> str:
+    today = date.today()
+    return date(today.year + (today > date(today.year, 1, 5)), 1, 5).isoformat()
 
 def run_tests():
     passed = 0
@@ -54,6 +67,31 @@ def run_tests():
             "name": "Flight search uses tool",
             "action": lambda: test_chat("Find flights from Tashkent to Seoul tomorrow"),
             "check": lambda r: r and "search_flights" in r["tool_calls_made"]
+        },
+        {
+            "name": "Date-range search uses a single tool call",
+            "action": lambda: test_chat("Show me flights from Seoul to Tashkent between January 1 and January 10"),
+            "check": lambda r: r and sum(1 for t in r["tool_results"] if t["tool"] == "search_flights") == 1
+        },
+        {
+            # The frontend draws the flights from tool_results; the text must not repeat them.
+            "name": "Flights are summarized, not written out",
+            "action": lambda: test_chat("List all flights from Tashkent to Istanbul next week"),
+            "check": lambda r: r and r["tool_results"] and len(r["response"].splitlines()) <= 5
+                and r["response"].count("QS-") <= 1 and "flight" in r["response"].lower()
+        },
+        {
+            "name": "Date without a year means the upcoming one",
+            "action": lambda: test_chat("Is there a flight from Seoul to Tashkent on January 5?"),
+            "check": lambda r: r and tool_dates(r) == [next_january_5()]
+        },
+        {
+            "name": "Reversed date range is rejected",
+            "action": lambda: requests.get(
+                f"{BASE_URL}/api/flights",
+                params={"origin": "ICN", "destination": "TAS", "date": "2027-01-10", "date_to": "2027-01-01"},
+            ).json(),
+            "check": lambda r: isinstance(r, dict) and "error" in r
         },
         {
             "name": "Flight status uses tool",

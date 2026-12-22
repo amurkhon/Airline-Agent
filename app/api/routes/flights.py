@@ -19,13 +19,17 @@ router = APIRouter(prefix="/flights", tags=["flights"])
 async def list_flights(
     origin: Optional[str] = Query(None, description="Origin airport code"),
     destination: Optional[str] = Query(None, description="Destination airport code"),
-    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format (first day when date_to is given)"),
+    date_to: Optional[str] = Query(None, description="Optional last day of a date range, YYYY-MM-DD, inclusive"),
     db: AsyncSession = Depends(get_db),
 ):
     """Search flights — useful for debugging."""
     if not all([origin, destination, date]):
         return {"error": "Please provide origin, destination, and date parameters"}
-    return await search_flights(db, origin, destination, date)
+    try:
+        return await search_flights(db, origin, destination, date, date_to)
+    except ValueError as e:
+        return {"error": str(e)}
 
 
 @router.get("/status/{flight_number}")

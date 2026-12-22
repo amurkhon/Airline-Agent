@@ -6,9 +6,11 @@ TOOLS = [
         "function": {
             "name": "search_flights",
             "description": (
-                "Search for available QanotSharq flights between two airports on a specific date. "
-                "Use this when the user wants to find flights, check availability, or compare flight "
-                "options. The user might mention city names instead of airport codes — map them: "
+                "Search for available QanotSharq flights between two airports on a specific date, or "
+                "on every day of a date range (pass date_to). Use this when the user wants to find "
+                "flights, check availability, or compare flight options. For a period such as "
+                "'early January' or 'next week', make ONE call with date and date_to; never call this "
+                "once per day. The user might mention city names instead of airport codes — map them: "
                 "Tashkent=TAS, Seoul/Incheon=ICN, Busan=PUS, Dubai=DXB, Istanbul=IST, Moscow=SVO, "
                 "New York=JFK, Frankfurt=FRA, Samarkand=SKD, Bukhara=BHK."
             ),
@@ -25,7 +27,18 @@ TOOLS = [
                     },
                     "date": {
                         "type": "string",
-                        "description": "Travel date in YYYY-MM-DD format",
+                        "description": (
+                            "Travel date in YYYY-MM-DD format. When date_to is given, this is the "
+                            "first day of the range."
+                        ),
+                    },
+                    "date_to": {
+                        "type": "string",
+                        "description": (
+                            "Optional: last day of a date range in YYYY-MM-DD format, inclusive. "
+                            "Returns all flights from date through date_to in a single call. "
+                            "At most 31 days. Omit for a single-day search."
+                        ),
                     },
                 },
                 "required": ["origin", "destination", "date"],

@@ -70,13 +70,38 @@ def _flight_status_dict(flight: Flight) -> dict:
     }
 
 
-async def search_flights(db: AsyncSession, origin: str, destination: str, date: str) -> list[dict]:
+MAX_SEARCH_RANGE_DAYS = 31
+
+
+def _parse_search_date(value: str, field: str):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid {field} {value!r}: expected YYYY-MM-DD.") from None
+
+
+async def search_flights(
+    db: AsyncSession,
+    origin: str,
+    destination: str,
+    date: str,
+    date_to: Optional[str] = None,
+) -> list[dict]:
+    """Flights on `date`, or on every day from `date` through `date_to` (inclusive).
+
+    Dates are matched against each flight's local departure date at its origin.
+    Raises ValueError for a malformed date, a reversed range, or a range longer
+    than MAX_SEARCH_RANGE_DAYS, so callers can report the problem instead of
+    presenting it as "no flights".
+    """
     origin = origin.strip().upper()
     destination = destination.strip().upper()
-    try:
-        search_date = datetime.strptime(date, "%Y-%m-%d").date()
-    except ValueError:
-        return []
+    start = _parse_search_date(date, "date")
+    end = _parse_search_date(date_to, "date_to") if date_to else start
+    if end < start:
+        raise ValueError(f"date_to ({date_to}) is before date ({date}).")
+    if (end - start).days + 1 > MAX_SEARCH_RANGE_DAYS:
+        raise ValueError(f"Date range is too long: at most {MAX_SEARCH_RANGE_DAYS} days per search.")
 
     stmt = (
         select(Flight)
@@ -89,7 +114,7 @@ async def search_flights(db: AsyncSession, origin: str, destination: str, date: 
         .order_by(Flight.departure_time)
     )
     result = await db.execute(stmt)
-    flights = [f for f in result.scalars().all() if _local_date(f) == search_date]
+    flights = [f for f in result.scalars().all() if start <= _local_date(f) <= end]
     return [_flight_search_dict(f) for f in flights]
 
 

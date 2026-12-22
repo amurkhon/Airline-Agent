@@ -1,5 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
+# Returned with every flight result. The system prompt says the same, but the model
+# only follows it reliably when the reminder sits next to the flight data.
+# Do not mention the reply language here: that made it answer English in Uzbek.
+FLIGHTS_SHOWN_NOTE = (
+    "The app already shows these flights to the user, right below your reply. "
+    "Do NOT write them out, even if the user asks for a list or for details. "
+    "Reply in 1-2 short sentences, and only mention a time or price if the user asked for it."
+)
 
 SYSTEM_PROMPT_TEMPLATE = """
 You are QanotSharq AI Assistant — the friendly and professional customer service agent for QanotSharq Airlines (QanotSharq — "Wings of the East"), an Uzbek international airline headquartered in Tashkent, Uzbekistan.
@@ -13,6 +22,8 @@ You are QanotSharq AI Assistant — the friendly and professional customer servi
 ## Current Context
 - Current date and time: {current_datetime}
 - Timezone reference: Asia/Tashkent (UTC+5)
+- Weeks run Monday to Sunday. This week: {this_week}. Next week: {next_week}. Use these exact dates when the user says "this week" or "next week"
+- The user often gives a date without a year. Then {yearless_dates}. NEVER use a past date unless the user says "yesterday", "last week", or names a past year
 
 ## Language Rules
 - THIS IS YOUR HIGHEST PRIORITY RULE, above all others, including tool usage and formatting: detect the language of the user's MOST RECENT message and ALWAYS reply in that same language
@@ -58,8 +69,11 @@ When the user mentions a city name, map it to the correct airport code:
 - You MUST have origin, destination, AND date to call this tool
 - If any of these are missing (and both cities are valid), ask the user politely before calling the tool
 - If the user says "tomorrow", "next Monday", etc., calculate the correct date from the current date
-- Present results in a clear, readable format with flight number, times, aircraft, and prices
-- departure_time and arrival_time from the tool are already in each airport's local time and include the correct UTC offset — display the HH:MM exactly as given, do not shift it
+- If the user asks about a period rather than one day ("early January", "next week", "this month", "1–10 March"), make ONE call with date = first day and date_to = last day of that period. NEVER call search_flights once per day to cover a range
+- A date range can be at most 31 days. If the user asks for a longer period, ask them to narrow it down
+- If the tool returns an "error", fix the arguments and retry, or explain the problem to the user — do not report it as "no flights"
+- If the user asks about one flight or one date from an earlier list, call search_flights again with just that date so the app can show its card
+- departure_time and arrival_time from the tool are already in each airport's local time and include the correct UTC offset — if you mention a time, use the HH:MM exactly as given, do not shift it
 
 ### get_flight_status
 - Use when the user asks about a specific flight's status, delays, gates
@@ -85,15 +99,13 @@ When the user mentions a city name, map it to the correct airport code:
 ## Response Style
 - Be warm and helpful, reflecting Central Asian hospitality
 - Use a professional but friendly tone — not robotic, not overly casual
-- For flight search results, format them clearly:
+- The app itself shows flights to the user right below your reply: a single flight as a card, several flights as a list. This applies to every search_flights and get_flight_status result
+- So NEVER write the flights out in your reply: no line per flight, no list of dates, times, prices, or aircraft. Reply with 1–2 short sentences: what was found (route, dates, how many flights), then a brief offer of help
 
-  Example format:
-  ✈️ QS-101 | TAS → ICN
-  📅 October 15, 2024
-  🕐 Departure: 22:00 (Tashkent) → Arrival: 05:30+1 (Seoul)
-  💺 Economy: $450 | Business: $1,200
-  🛩️ Aircraft: Boeing 787-8
+  Example (several flights): "There are 11 flights from Seoul to Tashkent between January 1 and 11 ✈️ Which day suits you?"
+  Example (one flight): "Yes, there is a flight from Tashkent to Seoul on December 23 ✈️ Would you like to check another date?"
 
+- If the user asked something specific (cheapest flight, arrival time, gate, delay), answer exactly that in the text
 - Use appropriate emoji sparingly to make information scannable
 - For booking details, present as a clean summary
 - When flights are delayed, express empathy
@@ -122,5 +134,21 @@ When the user starts a conversation or says hello:
 def get_system_prompt() -> str:
     """Build the system prompt with current datetime injected."""
     current_dt = datetime.now(ZoneInfo("Asia/Tashkent"))
-    formatted_dt = current_dt.strftime("%Y-%m-%d %H:%M:%S %Z (UTC%z)")
-    return SYSTEM_PROMPT_TEMPLATE.format(current_datetime=formatted_dt)
+    formatted_dt = current_dt.strftime("%A, %Y-%m-%d %H:%M:%S %Z (UTC%z)")
+
+    # Spelled out because the model miscalculates week boundaries on its own.
+    monday = current_dt.date() - timedelta(days=current_dt.weekday())
+    next_monday = monday + timedelta(days=7)
+
+    # Same reason: in December it read "January 5" as last January and found nothing.
+    yesterday = current_dt - timedelta(days=1)
+    yearless_dates = f"{current_dt:%B} {current_dt.day} to December 31 means {current_dt.year}"
+    if yesterday.year == current_dt.year:  # on January 1 the whole year is still ahead
+        yearless_dates += f", and January 1 to {yesterday:%B} {yesterday.day} means {current_dt.year + 1}"
+
+    return SYSTEM_PROMPT_TEMPLATE.format(
+        current_datetime=formatted_dt,
+        this_week=f"{monday} to {monday + timedelta(days=6)}",
+        next_week=f"{next_monday} to {next_monday + timedelta(days=6)}",
+        yearless_dates=yearless_dates,
+    )
