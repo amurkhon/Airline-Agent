@@ -25,6 +25,7 @@ class ChatResponse(BaseModel):
     session_id: str
     conversation_history: list[dict] = Field(..., description="Updated conversation history for next request")
     tool_calls_made: list[str] = Field(default_factory=list, description="Tools used in this turn")
+    tool_results: list[dict] = Field(default_factory=list, description="Raw tool output data for rich UI rendering")
 
 
 @router.post("", response_model=ChatResponse)
@@ -48,4 +49,5 @@ async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
         session_id=request.session_id,
         conversation_history=result["conversation_history"],
         tool_calls_made=result["tool_calls_made"],
+        tool_results=result.get("tool_results", []),
     )

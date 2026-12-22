@@ -56,7 +56,8 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
         {
             "response": "The assistant's text response",
             "conversation_history": [...updated messages list...],
-            "tool_calls_made": ["search_flights", "get_booking"]  # tools used in this turn
+            "tool_calls_made": ["search_flights", "get_booking"],  # tools used in this turn
+            "tool_results": [{"tool": "search_flights", "data": {...}}, ...]  # raw tool output
         }
     """
 
@@ -70,6 +71,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
     messages.append({"role": "user", "content": user_message})
 
     tools_used = []
+    tool_results_data = []
 
     # Agent loop — keeps running until we get a text response (no more tool calls)
     for _round_num in range(MAX_TOOL_ROUNDS):
@@ -119,6 +121,15 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
                 else:
                     result = json.dumps({"error": f"Unknown tool: {tool_name}"})
 
+                try:
+                    parsed_result = json.loads(result)
+                    tool_results_data.append({
+                        "tool": tool_name,
+                        "data": parsed_result,
+                    })
+                except json.JSONDecodeError:
+                    pass
+
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call.id,
@@ -142,6 +153,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
                 "response": final_response,
                 "conversation_history": updated_history,
                 "tool_calls_made": tools_used,
+                "tool_results": tool_results_data,
             }
 
     # Safety: if we hit MAX_TOOL_ROUNDS, return what we have
@@ -149,6 +161,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
         "response": "I apologize, but I'm having difficulty processing your request. Could you please try rephrasing it?",
         "conversation_history": [m for m in messages if m["role"] != "system"],
         "tool_calls_made": tools_used,
+        "tool_results": tool_results_data,
     }
 
 
