@@ -1,5 +1,6 @@
 """Chat routes: POST /api/chat for conversing with the AI agent."""
 
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.agent import run_agent
 from app.api.dependencies import get_db
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -42,7 +45,13 @@ async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
             conversation_history=request.conversation_history,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Agent error: {e}") from e
+        # Log the full error server-side; never echo internal details (DB/OpenAI
+        # error text, hostnames, keys in URLs) back to the client.
+        logger.exception("Agent failed for session %s", request.session_id)
+        raise HTTPException(
+            status_code=500,
+            detail="The assistant is temporarily unavailable. Please try again.",
+        ) from e
 
     return ChatResponse(
         response=result["response"],

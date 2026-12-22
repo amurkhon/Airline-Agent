@@ -42,7 +42,8 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
             "first_name": booking.passenger.first_name,
             "last_name": booking.passenger.last_name,
             "email": booking.passenger.email,
-            "passport_no": booking.passenger.passport_no,
+            # passport_no deliberately omitted: this dict reaches the browser via
+            # /api/chat tool_results, and nothing downstream needs it.
         },
         "flight": {
             "flight_number": booking.flight.flight_number,

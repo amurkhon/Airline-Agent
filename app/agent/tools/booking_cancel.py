@@ -31,20 +31,17 @@ def _already_looked_up(messages: list[dict] | None, pnr_code: str) -> bool:
 
 
 async def handle_cancel_booking(db: AsyncSession, args: dict, messages: list[dict] | None = None) -> str:
-    try:
-        pnr_code = args.get("pnr_code", "").strip().upper()
+    pnr_code = args.get("pnr_code", "").strip().upper()
 
-        if not _already_looked_up(messages, pnr_code):
-            return json.dumps({
-                "error": (
-                    "This booking hasn't been looked up yet in this conversation. Call get_booking "
-                    "first, show the details to the user, and get their explicit confirmation before "
-                    "cancelling."
-                ),
-            })
+    if not _already_looked_up(messages, pnr_code):
+        return json.dumps({
+            "error": (
+                "This booking hasn't been looked up yet in this conversation. Call get_booking "
+                "first, show the details to the user, and get their explicit confirmation before "
+                "cancelling."
+            ),
+        })
 
-        result = await cancel_booking(db, pnr_code)
+    result = await cancel_booking(db, pnr_code)
 
-        return json.dumps(result, default=str)
-    except Exception as e:
-        return json.dumps({"error": f"An error occurred: {str(e)}"})
+    return json.dumps(result, default=str)

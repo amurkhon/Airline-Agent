@@ -41,6 +41,32 @@ def _truncate_history(history: list[dict]) -> list[dict]:
     return trimmed
 
 
+async def _execute_tool(db: AsyncSession, tool_name: str, raw_arguments: str, messages: list[dict]) -> str:
+    """Run one tool call and return its JSON result string.
+
+    Never raises: malformed arguments, unknown tools, and handler failures are
+    all returned as {"error": ...} so the model can recover within the loop
+    instead of the whole request failing with a 500.
+    """
+    handler = TOOL_HANDLERS.get(tool_name)
+    if handler is None:
+        return json.dumps({"error": f"Unknown tool: {tool_name}"})
+
+    try:
+        tool_args = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        logger.warning("Malformed arguments for tool %s: %r", tool_name, raw_arguments)
+        return json.dumps({"error": "Invalid tool arguments: not valid JSON. Please retry the call."})
+
+    try:
+        if tool_name == "cancel_booking":
+            return await handler(db, tool_args, messages)
+        return await handler(db, tool_args)
+    except Exception:
+        logger.exception("Tool %s failed", tool_name)
+        return json.dumps({"error": "Tool execution failed due to an internal error."})
+
+
 async def run_agent(db: AsyncSession, user_message: str, conversation_history: list[dict] = None) -> dict:
     """
     Main agent function. Takes a user message and conversation history,
@@ -104,22 +130,9 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
 
             for tool_call in assistant_message.tool_calls:
                 tool_name = tool_call.function.name
-                tool_args = json.loads(tool_call.function.arguments)
-
                 tools_used.append(tool_name)
 
-                handler = TOOL_HANDLERS.get(tool_name)
-
-                if handler:
-                    try:
-                        if tool_name == "cancel_booking":
-                            result = await handler(db, tool_args, messages)
-                        else:
-                            result = await handler(db, tool_args)
-                    except Exception as e:
-                        result = json.dumps({"error": f"Tool execution failed: {str(e)}"})
-                else:
-                    result = json.dumps({"error": f"Unknown tool: {tool_name}"})
+                result = await _execute_tool(db, tool_name, tool_call.function.arguments, messages)
 
                 try:
                     parsed_result = json.loads(result)
