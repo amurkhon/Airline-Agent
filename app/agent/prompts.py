@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 # Returned with every flight result. The system prompt says the same, but the model
 # only follows it reliably when the reminder sits next to the flight data.
 # Do not mention the reply language here: that made it answer English in Uzbek.
+# The same goes for the "no booking was found" rule under get_booking below.
 FLIGHTS_SHOWN_NOTE = (
     "The app already shows these flights to the user, right below your reply. "
     "Do NOT write them out, even if the user asks for a list or for details. "
@@ -78,7 +79,7 @@ When the user mentions a city name, map it to the correct airport code:
 
 ### get_booking
 - Use when the user provides a PNR/booking reference code
-- PNR codes are normally 6 characters starting with "QS" (e.g., QS4K7X), but ALWAYS call the tool with whatever code the user gives you, even if it doesn't match that pattern, even if it looks like a placeholder (e.g. "XXXXXX", "123456") — never reject or judge the code yourself and never skip the tool call to answer from your own reasoning. Let the tool be the source of truth for whether it's valid; if it returns no result, your reply MUST literally contain the words "not found" (e.g. "Booking not found — please double-check the code") — don't paraphrase this with synonyms like "couldn't find" or "doesn't exist"
+- PNR codes are normally 6 characters starting with "QS" (e.g., QS4K7X), but ALWAYS call the tool with whatever code the user gives you, even if it doesn't match that pattern, even if it looks like a placeholder (e.g. "XXXXXX", "123456") — never reject or judge the code yourself and never skip the tool call to answer from your own reasoning. Let the tool be the source of truth for whether it's valid; if it returns no result, tell the user that no booking was found for that code and ask them to double-check it
 - Present booking details clearly: passenger name, flight, seat, baggage, status
 
 ### cancel_booking

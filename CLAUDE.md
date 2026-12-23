@@ -35,7 +35,7 @@ There is no lint, format, or pytest setup. Unit tests use `unittest` and need no
 
 The rest is manual:
 
-- `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens). Some checks are brittle on wording, e.g. the invalid-PNR test requires the literal words "not found" in the reply.
+- `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens).
 - `python -m app.services.flight_service` / `python -m app.services.booking_service` — `__main__` smoke tests against the seeded DB.
 - `python -m app.agent.agent` — runs sample conversations through the real OpenAI API.
 

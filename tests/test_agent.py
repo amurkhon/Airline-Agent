@@ -101,7 +101,10 @@ def run_tests():
         {
             "name": "Invalid PNR handled gracefully",
             "action": lambda: test_chat("Check booking XXXXXX"),
-            "check": lambda r: r and "get_booking" in r["tool_calls_made"] and "not found" in r["response"].lower()
+            "check": lambda r: r and any(
+                t["tool"] == "get_booking" and t["data"].get("message", "").startswith("Booking not found")
+                for t in r["tool_results"]
+            )
         },
         {
             "name": "Airport listing works",
