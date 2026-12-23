@@ -78,9 +78,9 @@ TOOLS = [
         "function": {
             "name": "get_booking",
             "description": (
-                "Look up a booking/reservation by PNR (booking reference) code. Returns passenger "
-                "info, flight details, seat, baggage allowance, and booking status. Use when user "
-                "provides a PNR/booking code or asks about their reservation."
+                "Look up a booking/reservation by PNR (booking reference) code and the passenger's last "
+                "name. Returns passenger info, flight details, seat, baggage allowance, and booking "
+                "status. Needs both values from the user."
             ),
             "parameters": {
                 "type": "object",
@@ -88,6 +88,14 @@ TOOLS = [
                     "pnr_code": {
                         "type": "string",
                         "description": "6-character booking reference / PNR code (e.g., QS4K7X)",
+                    },
+                    "last_name": {
+                        "type": "string",
+                        "description": (
+                            "Passenger's last name, letter by letter as the user typed it. Never "
+                            "transliterate, translate or correct it. Leave out if the user hasn't "
+                            "given a last name."
+                        ),
                     },
                 },
                 "required": ["pnr_code"],
@@ -120,24 +128,26 @@ TOOLS = [
         "function": {
             "name": "get_passenger_bookings",
             "description": (
-                "Find all bookings for a specific passenger using their email address or passport "
-                "number. Use when the user wants to see all their reservations but doesn't have a "
-                "specific PNR code."
+                "List all bookings of the passenger whose PNR and last name were already checked with "
+                "get_booking in this chat. Use when the user wants to see all their reservations."
             ),
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "email": {
-                        "type": "string",
-                        "description": "Passenger's email address",
-                    },
-                    "passport_no": {
-                        "type": "string",
-                        "description": "Passenger's passport number",
-                    },
-                },
+                "properties": {},
                 "required": [],
             },
         },
     },
 ]
+
+# Every tool also asks for the reply language, see _language_reminder in agent.py.
+for _tool in TOOLS:
+    _parameters = _tool["function"]["parameters"]
+    _parameters["properties"] = {
+        "reply_language": {
+            "type": "string",
+            "description": "Language of the user's latest message, in English, e.g. English, Uzbek, Korean, Russian.",
+        },
+        **_parameters["properties"],
+    }
+    _parameters["required"] = ["reply_language", *_parameters["required"]]

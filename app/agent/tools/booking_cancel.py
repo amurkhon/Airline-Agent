@@ -1,8 +1,8 @@
 import json
-import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.tools.context import ToolContext
 from app.services.cancellation_service import request_cancellation
 
 # Sits next to the data because the model follows it more reliably there.
@@ -14,12 +14,12 @@ NOT_CANCELLED_NOTE = (
 )
 
 
-async def handle_cancel_booking(db: AsyncSession, args: dict, session_id: uuid.UUID | None) -> str:
+async def handle_cancel_booking(db: AsyncSession, args: dict, context: ToolContext) -> str:
     """Ask the user to confirm. Never cancels: only the button endpoint does that."""
-    if session_id is None:  # quick_chat and the __main__ samples have no session
+    if context.session_id is None:
         return json.dumps({"error": "Cancelling needs a chat session."})
 
-    result = await request_cancellation(db, session_id, args.get("pnr_code", ""))
+    result = await request_cancellation(db, context.session_id, args.get("pnr_code") or "")
     if result.get("requires_confirmation"):
         result["note"] = NOT_CANCELLED_NOTE
 

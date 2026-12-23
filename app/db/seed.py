@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete
 
 from app.db.database import async_session
-from app.models import Airport, Booking, ChatSession, Flight, Passenger
+from app.models import Airport, Booking, ChatSession, FailedLookup, Flight, Passenger
 
 random.seed(42)  # deterministic output, so repeated runs produce the same data
 
@@ -215,7 +215,8 @@ def build_bookings(passengers: list[Passenger], flights: list[Flight]) -> list[B
 async def seed() -> None:
     async with async_session() as session:
         # clear existing data, respecting FK dependencies
-        await session.execute(delete(ChatSession))  # its messages and pending cancellations go with it
+        await session.execute(delete(ChatSession))  # everything stored for a session goes with it
+        await session.execute(delete(FailedLookup))
         await session.execute(delete(Booking))
         await session.execute(delete(Passenger))
         await session.execute(delete(Flight))

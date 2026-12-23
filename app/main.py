@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from app.api.routes import bookings, chat, flights
 from app.config import settings
-from app.db.database import engine
+from app.db.database import engine, short_engine
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -22,6 +22,7 @@ async def lifespan(app: FastAPI):
     logger.info("Database connected")
     yield
     await engine.dispose()
+    await short_engine.dispose()
 
 
 app = FastAPI(
@@ -39,8 +40,9 @@ app.add_middleware(
 )
 
 app.include_router(chat.router, prefix="/api")
-app.include_router(flights.router, prefix="/api")
-app.include_router(bookings.router, prefix="/api")
+if settings.DEBUG:  # no access control: anyone could read every booking
+    app.include_router(flights.router, prefix="/api")
+    app.include_router(bookings.router, prefix="/api")
 
 
 @app.get("/")

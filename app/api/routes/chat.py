@@ -4,7 +4,7 @@ import logging
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,7 +57,7 @@ SessionHeader = Header(..., alias="X-Session-ID")
 
 
 @router.post("", response_model=ChatResponse)
-async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
+async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = Depends(get_db)):
     """Main chat endpoint. Sends the user message to the QanotSharq AI agent.
 
     The history lives on the server. The whole turn is committed at the end, so
@@ -70,6 +70,8 @@ async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
             user_message=request.message,
             history=await load_history(db, session_id),
             session_id=session_id,
+            # Not X-Forwarded-For, which anyone can forge. Behind a proxy, set uvicorn's --forwarded-allow-ips.
+            client_ip=http_request.client.host if http_request.client else "unknown",
         )
         await add_messages(db, session_id, result["new_messages"], result["tool_results"])
         await db.commit()

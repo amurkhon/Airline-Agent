@@ -3,10 +3,11 @@ import json
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.prompts import FLIGHTS_SHOWN_NOTE
+from app.agent.tools.context import ToolContext
 from app.services.flight_service import search_flights
 
 
-async def handle_search_flights(db: AsyncSession, args: dict) -> str:
+async def handle_search_flights(db: AsyncSession, args: dict, context: ToolContext) -> str:
     origin = args.get("origin", "")
     destination = args.get("destination", "")
     date = args.get("date", "")

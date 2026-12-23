@@ -11,14 +11,21 @@ from sqlalchemy import update
 
 from app.db.database import async_session
 from app.models import Booking, Flight, PendingCancellation
-from tests.db.base import PNR, DatabaseTestCase, calls, says
+from tests.db.base import LAST_NAME, PNR, DatabaseTestCase, calls, says
 
 
 class CancellationTest(DatabaseTestCase):
     async def ask(self, **body) -> tuple[str, str]:
         """The user asks to cancel. Returns the session ID and the cancellation ID."""
-        chat = (await self.send("Cancel it", calls("cancel_booking", pnr_code=PNR.lower()), says("Press"), **body)).json()
-        return chat["session_id"], chat["tool_results"][0]["data"]["cancellation_id"]
+        chat = await self.look_up_and_cancel(**body)
+        return chat["session_id"], chat["tool_results"][1]["data"]["cancellation_id"]
+
+    async def look_up_and_cancel(self, **body) -> dict:
+        response = await self.send(
+            f"Cancel {PNR}, {LAST_NAME}", calls("get_booking", pnr_code=PNR, last_name=LAST_NAME),
+            calls("cancel_booking", pnr_code=PNR.lower()), says("Press"), **body,
+        )
+        return response.json()
 
     async def press(self, button: str, session_id: str, cancellation_id: str):
         return await self.http.post(
@@ -27,7 +34,7 @@ class CancellationTest(DatabaseTestCase):
 
     async def shown_status(self, session_id: str) -> str:
         response = await self.http.get("/api/chat/messages", headers={"X-Session-ID": session_id})
-        return response.json()["messages"][1]["tool_results"][0]["data"]["cancellation_status"]
+        return response.json()["messages"][1]["tool_results"][1]["data"]["cancellation_status"]
 
     async def execute(self, statement):
         async with async_session() as db:
@@ -35,8 +42,7 @@ class CancellationTest(DatabaseTestCase):
             await db.commit()
 
     async def test_model_only_asks(self):
-        chat = (await self.send("Cancel it", calls("cancel_booking", pnr_code=PNR), says("Press"))).json()
-        data = chat["tool_results"][0]["data"]
+        data = (await self.look_up_and_cancel())["tool_results"][1]["data"]
         self.assertTrue(data["requires_confirmation"])
         self.assertEqual(data["booking"]["pnr_code"], PNR)
         self.assertEqual(await self.booking_status(), "confirmed")
@@ -105,7 +111,6 @@ class CancellationTest(DatabaseTestCase):
 
     async def test_no_buttons_when_the_booking_cannot_be_cancelled(self):
         await self.execute(update(Booking).values(status="cancelled"))
-        for pnr in (PNR, "NOSUCH"):
-            chat = (await self.send("Cancel", calls("cancel_booking", pnr_code=pnr), says("No"))).json()
-            self.assertNotIn("cancellation_id", chat["tool_results"][0]["data"])
-            self.assertIn("error", chat["tool_results"][0]["data"])
+        data = (await self.look_up_and_cancel())["tool_results"][1]["data"]
+        self.assertNotIn("cancellation_id", data)
+        self.assertEqual(data["error"], "Booking is already cancelled")

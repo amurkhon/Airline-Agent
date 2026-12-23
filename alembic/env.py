@@ -8,7 +8,9 @@ from alembic import context
 
 from app.config import settings
 from app.db.database import Base
-from app.models import Airport, Booking, ChatSession, Conversation, Flight, Passenger, PendingCancellation
+from app.models import (
+    Airport, Booking, ChatSession, Conversation, FailedLookup, Flight, Passenger, PendingCancellation, VerifiedBooking,
+)
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

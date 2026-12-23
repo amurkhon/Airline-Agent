@@ -1,5 +1,6 @@
 """Business logic for looking up, creating, and cancelling bookings."""
 
+import uuid
 from datetime import UTC, datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -8,7 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models import Booking, Flight, Passenger
+from app.models import Booking, Flight, Passenger, VerifiedBooking
 
 
 def _local_departure(flight: Flight):
@@ -41,9 +42,8 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
         "passenger": {
             "first_name": booking.passenger.first_name,
             "last_name": booking.passenger.last_name,
-            "email": booking.passenger.email,
-            # passport_no deliberately omitted: this dict reaches the browser via
-            # /api/chat tool_results, and nothing downstream needs it.
+            # email and passport_no deliberately omitted: this dict reaches the
+            # browser via /api/chat tool_results, and nothing downstream needs them.
         },
         "flight": {
             "flight_number": booking.flight.flight_number,
@@ -107,9 +107,38 @@ async def cancel_booking(db: AsyncSession, pnr_code: str) -> dict:
     }
 
 
+def _booking_summary(booking: Booking) -> dict:
+    return {
+        "pnr_code": booking.pnr_code,
+        "flight_number": booking.flight.flight_number,
+        "origin": booking.flight.origin,
+        "destination": booking.flight.destination,
+        "departure_time": _local_departure(booking.flight).isoformat(),
+        "fare_class": booking.fare_class,
+        "status": booking.status,
+    }
+
+
+async def get_verified_passenger_bookings(db: AsyncSession, session_id: uuid.UUID) -> list[dict]:
+    """All bookings of the passengers whose PNR and last name were checked in this session."""
+    verified_passengers = (
+        select(Booking.passenger_id)
+        .join(VerifiedBooking, VerifiedBooking.booking_id == Booking.id)
+        .where(VerifiedBooking.session_id == session_id)
+    )
+    stmt = (
+        select(Booking)
+        .where(Booking.passenger_id.in_(verified_passengers))
+        .options(selectinload(Booking.flight).selectinload(Flight.origin_airport))
+        .order_by(Booking.booked_at.desc())
+    )
+    return [_booking_summary(b) for b in (await db.execute(stmt)).scalars()]
+
+
 async def get_passenger_bookings(
     db: AsyncSession, email: Optional[str] = None, passport_no: Optional[str] = None
 ) -> Optional[dict]:
+    """For the debug route only: it doesn't check who is asking."""
     if not email and not passport_no:
         return None
 
@@ -139,18 +168,7 @@ async def get_passenger_bookings(
             "last_name": passenger.last_name,
             "email": passenger.email,
         },
-        "bookings": [
-            {
-                "pnr_code": b.pnr_code,
-                "flight_number": b.flight.flight_number,
-                "origin": b.flight.origin,
-                "destination": b.flight.destination,
-                "departure_time": _local_departure(b.flight).isoformat(),
-                "fare_class": b.fare_class,
-                "status": b.status,
-            }
-            for b in bookings
-        ],
+        "bookings": [_booking_summary(b) for b in bookings],
     }
 
 

@@ -3,7 +3,9 @@ from app.models.flight import Flight
 from app.models.passenger import Passenger
 from app.models.booking import Booking
 from app.models.conversation import ChatSession, Conversation, PendingCancellation
+from app.models.access import FailedLookup, VerifiedBooking
 
 __all__ = [
     "Airport", "Flight", "Passenger", "Booking", "ChatSession", "Conversation", "PendingCancellation",
+    "FailedLookup", "VerifiedBooking",
 ]

@@ -31,11 +31,11 @@ alembic revision --autogenerate -m "description"
 
 There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or OpenAI key:
 
-- `python -m unittest tests.test_history tests.test_fewer_tokens`
+- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes`
 
 Database tests mock OpenAI but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation`
 
 The rest is manual:
 
@@ -67,15 +67,23 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 
 Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `cancel_booking`. **Adding or changing a tool touches three places:**
 
-1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict) -> str`, returning a JSON string. Let exceptions propagate; `_execute_tool` handles them.
+1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict, context: ToolContext) -> str`, returning a JSON string. `context` has what the server knows (session, IP, what the user typed); never take identity from `args`. Let exceptions propagate; `_execute_tool` handles them.
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
 3. Add the OpenAI function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
+
+### Access to bookings
+
+A booking opens only with its PNR and the passenger's last name (`access_service.py`).
+
+- `get_booking` checks both, then stores a `VerifiedBooking` for the session. `cancel_booking` works only for a verified booking, and `get_passenger_bookings` takes no arguments: it lists the bookings of verified passengers.
+- A wrong PNR and a wrong name get the same answer. Failures are limited to 5 per session and 20 per IP in an hour. They are written in a separate short transaction (`short_session`), so a rolled-back turn or parallel guesses don't get around the limit.
+- **Names are always as in the passport, in the letters A-Z, and never transliterated.** The handler refuses, without a lookup and without counting a failure, a name in other letters or one the user didn't type in this session.
 
 ### Cancelling a booking
 
 The model never cancels; the user's button press does.
 
-1. The `cancel_booking` tool (special-cased in `_execute_tool`: it also receives `session_id`) creates a `PendingCancellation` that lives 10 minutes and returns the booking with `requires_confirmation` and `cancellation_id`. The UI shows "Confirm cancellation" and "Keep booking".
+1. The `cancel_booking` tool creates a `PendingCancellation` that lives 10 minutes and returns the booking with `requires_confirmation` and `cancellation_id`. The UI shows "Confirm cancellation" and "Keep booking".
 2. `/confirm` or `/decline` calls `resolve_cancellation()`, which locks the request row and checks session (404), used (409) and expiry (410). `cancel_booking()` in `booking_service.py` then locks the booking row, so parallel clicks cancel once. Nothing else may call it.
 3. The outcome is stored as a `system` message starting with `[Cancellation update]`. The model sees it, the user doesn't.
 
@@ -84,20 +92,21 @@ Asking again in the same session expires the older buttons for that booking.
 ### Services and models
 
 - Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
-- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `ChatSession`, `Conversation` (one row per message), `PendingCancellation`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
+- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
 ## Conventions and gotchas
 
 - **Timezones:** all `DateTime` columns are timezone-aware and come back from Postgres as UTC. Always present times in the relevant airport's local zone (`_local_departure` / `_local_arrival`). "Flights on date X" means the *origin-local* calendar date. That filter currently runs in Python after loading all flights for the route; if you move it to SQL, use a UTC window computed from the origin timezone, not a naive date comparison.
 - **Normalization:** PNRs are upper-cased and stripped. Flight numbers are normalized to `QS-101` form (accepts `qs101`, `QS 101`, and so on).
-- **Anything a tool returns reaches the browser** via `tool_results`. Don't put PII the UI doesn't need into service dicts (`passport_no` is intentionally excluded from `get_booking`), and never put internal error text (`str(e)`) there.
-- **Error responses:** `/api/chat` returns a generic 500 message and logs the real exception. The `/api/flights` and `/api/bookings` REST routes are debug-only and return `200` with `{"error": ...}` rather than 4xx.
-- The system prompt's language rule (reply in the user's latest language: Uzbek, Korean, Russian, English, …) is the top-priority behavior. Keep it intact when editing prompts. Don't mention the reply language in tool rules or notes: measured, that made the model answer English in Uzbek.
+- **Anything a tool returns reaches the browser** via `tool_results`. Don't put PII the UI doesn't need into service dicts (`email` and `passport_no` are intentionally excluded from `get_booking`), and never put internal error text (`str(e)`) there.
+- **Error responses:** `/api/chat` returns a generic 500 message and logs the real exception. The `/api/flights` and `/api/bookings` REST routes have no access control, are mounted only when `DEBUG=true`, and return `200` with `{"error": ...}` rather than 4xx.
+- The system prompt's language rule (reply in the user's latest language: Uzbek, Korean, Russian, English, …) is the top-priority behavior. Keep it intact when editing prompts. Tool results are in English and pull Uzbek replies into English, so every tool has a `reply_language` argument and `_language_reminder` repeats it after the result, corrected by the letters the user typed (`language.py`). Don't write general language reminders in tool rules or notes: measured, they made the model answer everyone in Uzbek.
 
 ## Known gaps (not yet addressed)
 
-- **No authentication.** A PNR alone is enough to view a booking, or to cancel it with the button in one's own session, and an email alone lists all of that passenger's bookings.
+- **No accounts.** Whoever knows a PNR and the last name can view and cancel the booking, as with most airlines.
+- The IP limit uses the connection's address. Behind a proxy, set uvicorn's `--forwarded-allow-ips`, or all users share one limit.
 - Whoever has a `session_id` can read and continue that chat. Sessions are never deleted.
 - A chat request holds a database connection during its OpenAI calls, so the pool limits parallel chats (15 by default).
 - Cancellation refunds the full `total_price` with no fare rules.

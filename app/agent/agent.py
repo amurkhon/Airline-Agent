@@ -6,9 +6,11 @@ from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.agent.language import pick_reply_language
 from app.agent.prompts import get_system_prompt
 from app.agent.schemas import TOOLS
 from app.agent.tools import TOOL_HANDLERS
+from app.agent.tools.context import ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +43,7 @@ def _truncate_history(history: list[dict]) -> list[dict]:
     return history[start:]
 
 
-async def _execute_tool(
-    db: AsyncSession, tool_name: str, raw_arguments: str, session_id: uuid.UUID | None
-) -> str:
+async def _execute_tool(db: AsyncSession, tool_name: str, raw_arguments: str, context: ToolContext) -> str:
     """Run one tool call and return its JSON result string.
 
     Never raises: malformed arguments, unknown tools, and handler failures are
@@ -60,12 +60,12 @@ async def _execute_tool(
         logger.warning("Malformed arguments for tool %s: %r", tool_name, raw_arguments)
         return json.dumps({"error": "Invalid tool arguments: not valid JSON. Please retry the call."})
 
+    tool_args.pop("reply_language", None)  # for _language_reminder, not for the handler
+
     try:
         # A savepoint: a database error in one tool must not stop the turn from being saved.
         async with db.begin_nested():
-            if tool_name == "cancel_booking":
-                return await handler(db, tool_args, session_id)
-            return await handler(db, tool_args)
+            return await handler(db, tool_args, context)
     except Exception:
         logger.exception("Tool %s failed", tool_name)
         return json.dumps({"error": "Tool execution failed due to an internal error."})
@@ -88,6 +88,22 @@ def _shorten_for_model(tool_name: str, data: dict) -> dict:
     return {**data, "flights": short_flights}
 
 
+def _language_reminder(tool_calls, user_messages: list[str]) -> list[dict]:
+    """Name the reply language after a tool result.
+
+    Tool results are in English, and the model often went on in English when the user
+    wrote Uzbek. So it names the user's language in the tool call, before it sees the
+    result. A general "use the user's language" made it answer everyone in Uzbek.
+    Sent to OpenAI but never stored.
+    """
+    try:
+        args = json.loads(tool_calls[0].function.arguments)
+    except json.JSONDecodeError:
+        return []
+    language = pick_reply_language(args.get("reply_language"), args.get("last_name"), user_messages)
+    return [{"role": "system", "content": f"Reply in {language}."}] if language else []
+
+
 def _log_usage(usage) -> None:
     if usage is None:
         return
@@ -99,7 +115,8 @@ def _log_usage(usage) -> None:
 
 
 async def run_agent(
-    db: AsyncSession, user_message: str, history: list[dict] | None = None, session_id: uuid.UUID | None = None
+    db: AsyncSession, user_message: str, history: list[dict] | None = None,
+    session_id: uuid.UUID | None = None, client_ip: str = "unknown",
 ) -> dict:
     """
     Main agent function. Takes a user message and the stored history,
@@ -109,7 +126,8 @@ async def run_agent(
         db: Database session for tool execution
         user_message: The user's current message
         history: Stored messages of the session in OpenAI format. None starts a new conversation.
-        session_id: The chat session, needed to ask the user to confirm a cancellation.
+        session_id: The chat session. Bookings are only shown and cancelled within one.
+        client_ip: Used to limit guessing of PNRs and last names.
 
     Returns:
         {
@@ -130,15 +148,21 @@ async def run_agent(
     turn_start = len(messages)
     messages.append({"role": "user", "content": user_message})
 
+    # From the whole history, not the part sent to OpenAI: the name may have been typed long ago.
+    typed = [m["content"] for m in history or [] if m["role"] == "user"] + [user_message]
+    context = ToolContext(session_id=session_id, client_ip=client_ip, user_messages=typed)
+
     tools_used = []
     tool_results_data = []
+
+    reminder = []
 
     # Agent loop — keeps running until we get a text response (no more tool calls)
     for _round_num in range(MAX_TOOL_ROUNDS):
 
         response = await client.chat.completions.create(
             model=MODEL,
-            messages=messages,
+            messages=messages + reminder,
             tools=TOOLS,
             tool_choice="auto",
         )
@@ -171,7 +195,7 @@ async def run_agent(
                 if tool_name not in tools_used:
                     tools_used.append(tool_name)
 
-                result = await _execute_tool(db, tool_name, tool_call.function.arguments, session_id)
+                result = await _execute_tool(db, tool_name, tool_call.function.arguments, context)
 
                 try:
                     parsed_result = json.loads(result)
@@ -188,6 +212,8 @@ async def run_agent(
                     "tool_call_id": tool_call.id,
                     "content": result,
                 })
+
+            reminder = _language_reminder(assistant_message.tool_calls, context.user_messages)
 
             # Continue the loop — OpenAI will process the tool results
             continue

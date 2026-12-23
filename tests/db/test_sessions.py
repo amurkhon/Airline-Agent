@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from app.db.database import async_session
 from app.models import ChatSession, Conversation
 from app.services.conversation_service import add_messages, load_history
-from tests.db.base import PNR, DatabaseTestCase, calls, says
+from tests.db.base import LAST_NAME, PNR, DatabaseTestCase, calls, says
 
 
 class SessionTest(DatabaseTestCase):
@@ -62,7 +62,7 @@ class SessionTest(DatabaseTestCase):
 
     async def test_database_error_in_a_tool_does_not_lose_the_turn(self):
         # PostgreSQL rejects a NUL character, which aborts the transaction.
-        response = await self.send("Show it", calls("get_booking", pnr_code="A\x00B"), says("Sorry"))
+        response = await self.send("Show it", calls("cancel_booking", pnr_code="A\x00B"), says("Sorry"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await self.row_counts(), (1, 4))
 
@@ -80,9 +80,9 @@ class SessionTest(DatabaseTestCase):
         self.assertEqual(len((await self.visible(session_id)).json()["messages"]), 60)
 
     async def test_refresh_returns_what_the_user_saw(self):
-        chat = (await self.send("Show it", calls("get_booking", pnr_code=PNR), says("Here"))).json()
+        chat = (await self.send(LAST_NAME, calls("get_booking", pnr_code=PNR, last_name=LAST_NAME), says("Here"))).json()
         messages = (await self.visible(chat["session_id"])).json()["messages"]
-        self.assertEqual([(m["role"], m["content"]) for m in messages], [("user", "Show it"), ("assistant", "Here")])
+        self.assertEqual([(m["role"], m["content"]) for m in messages], [("user", LAST_NAME), ("assistant", "Here")])
         self.assertEqual(messages[1]["tool_results"], chat["tool_results"])
         self.assertEqual(messages[0]["tool_results"], [])
 

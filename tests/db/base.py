@@ -12,11 +12,12 @@ import httpx
 from sqlalchemy import select, text
 
 from app.agent import agent
-from app.db.database import async_session, engine
+from app.db.database import async_session, engine, short_engine
 from app.main import app
 from app.models import Airport, Booking, Flight, Passenger
 
 PNR = "QSTEST"
+LAST_NAME = "Valiyev"
 _migrated = False
 
 
@@ -45,6 +46,7 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # Connections belong to one event loop, and every test has its own.
         self.addAsyncCleanup(engine.dispose)
+        self.addAsyncCleanup(short_engine.dispose)
         async with engine.begin() as conn:
             assert conn.engine.url.database.endswith("_test")
             tables = (await conn.execute(text(
@@ -84,7 +86,7 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                 arrival_time=departure + timedelta(hours=7), aircraft="Boeing 787-8", status="scheduled",
                 economy_price=450, business_price=1200, economy_seats=150, business_seats=30,
             )
-            passenger = Passenger(first_name="Ali", last_name="Valiyev", email="ali@example.com")
+            passenger = Passenger(first_name="Ali", last_name=LAST_NAME, email="ali@example.com")
             db.add_all([flight, passenger])
             await db.flush()
             db.add(Booking(

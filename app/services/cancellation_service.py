@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import PendingCancellation
+from app.services.access_service import is_verified
 from app.services.booking_service import cancel_booking, get_booking, get_cancellation_error
 
 CONFIRMATION_LIFETIME = timedelta(minutes=10)
@@ -24,6 +25,9 @@ class CancellationRefused(Exception):
 async def request_cancellation(db: AsyncSession, session_id: uuid.UUID, pnr_code: str) -> dict:
     """Create a pending cancellation. Doesn't touch the booking. The caller commits."""
     pnr_code = pnr_code.strip().upper()
+    if not await is_verified(db, session_id, pnr_code):
+        # The same answer whether or not the PNR exists.
+        return {"success": False, "error": "Not checked in this chat yet. Call get_booking with the PNR and last name first."}
     error = await get_cancellation_error(db, pnr_code)
     if error:
         return {"success": False, "error": error}
