@@ -63,22 +63,41 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
     }
 
 
-async def cancel_booking(db: AsyncSession, pnr_code: str) -> dict:
-    pnr_code = pnr_code.strip().upper()
-    stmt = select(Booking).where(Booking.pnr_code == pnr_code).options(selectinload(Booking.flight))
-    result = await db.execute(stmt)
-    booking = result.scalar_one_or_none()
-
+def _cancellation_error(booking: Optional[Booking]) -> Optional[str]:
     if booking is None:
-        return {"success": False, "error": "Booking not found"}
+        return "Booking not found"
     if booking.status == "cancelled":
-        return {"success": False, "error": "Booking is already cancelled"}
+        return "Booking is already cancelled"
     if booking.flight.departure_time <= datetime.now(UTC):
-        return {"success": False, "error": "Cannot cancel — flight has already departed"}
+        return "Cannot cancel — flight has already departed"
+    return None
+
+
+async def get_cancellation_error(db: AsyncSession, pnr_code: str) -> Optional[str]:
+    """Why this booking can't be cancelled, or None if it can."""
+    stmt = select(Booking).where(Booking.pnr_code == pnr_code).options(selectinload(Booking.flight))
+    return _cancellation_error((await db.execute(stmt)).scalar_one_or_none())
+
+
+async def cancel_booking(db: AsyncSession, pnr_code: str) -> dict:
+    """Cancel the booking. The caller commits. Only the confirm button may lead here."""
+    stmt = (
+        select(Booking)
+        .where(Booking.pnr_code == pnr_code)
+        .options(selectinload(Booking.flight))
+        # Two confirmations can't both see "confirmed". key_share: don't wait for
+        # rows that only reference the booking.
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    booking = (await db.execute(stmt)).scalar_one_or_none()
+    error = _cancellation_error(booking)
+    if error:
+        return {"success": False, "error": error}
 
     booking.status = "cancelled"
     booking.cancelled_at = datetime.now(UTC)
-    await db.commit()
+    await db.flush()
 
     return {
         "success": True,

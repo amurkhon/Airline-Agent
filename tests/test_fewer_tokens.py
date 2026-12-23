@@ -9,7 +9,7 @@ import os
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 # app.config requires these at import time. Nothing here connects to either.
@@ -86,8 +86,8 @@ class SearchResultTest(unittest.IsolatedAsyncioTestCase):
             patch.object(agent, "client", client),
             patch("app.agent.tools.flight_search.search_flights", new=AsyncMock(return_value=make_flights(count))),
         ):
-            result = await agent.run_agent(None, "Flights in January?")
-        tool_message = next(m for m in result["conversation_history"] if m["role"] == "tool")
+            result = await agent.run_agent(MagicMock(), "Flights in January?")
+        tool_message = next(m for m in result["new_messages"] if m["role"] == "tool")
         return json.loads(tool_message["content"]), result["tool_results"][0]["data"]
 
     async def test_31_flights_are_short_for_the_model_and_full_for_the_ui(self):
@@ -119,7 +119,7 @@ class UsageLogTest(unittest.IsolatedAsyncioTestCase):
         create = AsyncMock(return_value=completion("Hi", usage=usage))
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(agent, "client", client), self.assertLogs(agent.logger, "INFO") as logs:
-            await agent.run_agent(None, "Hello")
+            await agent.run_agent(MagicMock(), "Hello")
         return "\n".join(logs.output)
 
     async def test_logs_prompt_cached_and_completion_tokens(self):

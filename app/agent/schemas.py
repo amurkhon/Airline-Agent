@@ -99,9 +99,9 @@ TOOLS = [
         "function": {
             "name": "cancel_booking",
             "description": (
-                "Cancel an existing booking by PNR code. This action is irreversible. Only use when "
-                "the user explicitly confirms they want to cancel. Always confirm with the user before "
-                "calling this tool."
+                "Start cancelling a booking by PNR code. Does not cancel it: the app shows the booking "
+                "with a confirm button, and only the user pressing it cancels. Use as soon as the user "
+                "asks to cancel."
             ),
             "parameters": {
                 "type": "object",

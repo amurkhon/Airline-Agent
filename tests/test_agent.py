@@ -12,26 +12,27 @@ from datetime import date
 
 BASE_URL = "http://localhost:8000"
 
-def test_chat(message: str, session_id: str = "test", history: list = None) -> dict:
-    """Send a chat message and return the response."""
-    payload = {
-        "message": message,
-        "session_id": session_id,
-        "conversation_history": history
-    }
+def test_chat(message: str, session_id: str = None) -> dict:
+    """Send a chat message and return the response. Without a session_id it starts a new conversation."""
+    payload = {"message": message, "session_id": session_id}
     resp = requests.post(f"{BASE_URL}/api/chat", json=payload)
     if resp.status_code != 200:
         print(f"  ERROR: Status {resp.status_code} — {resp.text}")
         return None
     return resp.json()
 
-def tool_dates(result: dict) -> list:
-    """The `date` argument of every tool call the agent made."""
-    return [
-        json.loads(call["function"]["arguments"]).get("date")
-        for message in result["conversation_history"]
-        for call in message.get("tool_calls") or []
-    ]
+def flight_dates(result: dict) -> set:
+    """The departure dates of all flights the agent found."""
+    return {
+        flight["departure_time"][:10]
+        for tool_result in result["tool_results"]
+        for flight in tool_result["data"].get("flights", [])
+    }
+
+def test_follow_up() -> dict:
+    """Two messages in one session; the second only makes sense with the first."""
+    first = test_chat("Is there a flight from Tashkent to Seoul tomorrow?")
+    return first and test_chat("And from Seoul to Tashkent on the same day?", first["session_id"])
 
 def next_january_5() -> str:
     today = date.today()
@@ -83,7 +84,12 @@ def run_tests():
         {
             "name": "Date without a year means the upcoming one",
             "action": lambda: test_chat("Is there a flight from Seoul to Tashkent on January 5?"),
-            "check": lambda r: r and tool_dates(r) == [next_january_5()]
+            "check": lambda r: r and flight_dates(r) == {next_january_5()}
+        },
+        {
+            "name": "Server remembers the conversation",
+            "action": test_follow_up,
+            "check": lambda r: r and "search_flights" in r["tool_calls_made"]
         },
         {
             "name": "Reversed date range is rejected",

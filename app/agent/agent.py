@@ -1,5 +1,6 @@
 import json
 import logging
+import uuid
 
 from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +16,7 @@ client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
 
 MODEL = "gpt-4o-mini"
 MAX_TOOL_ROUNDS = 5  # safety limit to prevent infinite tool call loops
-MAX_HISTORY_MESSAGES = 20  # temporary cap until Phase 3 server-side memory
+MAX_HISTORY_MESSAGES = 20  # sent to OpenAI; the database keeps the whole conversation
 
 # Above this many flights the model only gets MODEL_FLIGHT_FIELDS of each one.
 MAX_FULL_FLIGHTS = 3
@@ -25,29 +26,24 @@ MODEL_FLIGHT_FIELDS = (
 
 
 def _truncate_history(history: list[dict]) -> list[dict]:
-    """Cap conversation_history so it doesn't grow unbounded across turns.
+    """Cap the history sent to OpenAI at about MAX_HISTORY_MESSAGES.
 
-    Cuts on a user-turn boundary rather than at a fixed offset, so we never
-    strand a tool-result message without the assistant tool_calls message
-    that precedes it — OpenAI rejects messages lists with that gap.
+    Always starts at a user message, so a tool message is never separated from
+    the assistant tool_calls message before it — OpenAI rejects that. A last turn
+    longer than the cap is kept whole.
     """
     if len(history) <= MAX_HISTORY_MESSAGES:
         return history
 
-    trimmed = history[-MAX_HISTORY_MESSAGES:]
-    for i, message in enumerate(trimmed):
-        if message.get("role") == "user":
-            trimmed = trimmed[i:]
-            break
-
-    logger.warning(
-        "conversation_history exceeded %d messages (had %d) — truncated to %d",
-        MAX_HISTORY_MESSAGES, len(history), len(trimmed),
-    )
-    return trimmed
+    user_indexes = [i for i, message in enumerate(history) if message["role"] == "user"]
+    first_allowed = len(history) - MAX_HISTORY_MESSAGES
+    start = next((i for i in user_indexes if i >= first_allowed), user_indexes[-1])
+    return history[start:]
 
 
-async def _execute_tool(db: AsyncSession, tool_name: str, raw_arguments: str, messages: list[dict]) -> str:
+async def _execute_tool(
+    db: AsyncSession, tool_name: str, raw_arguments: str, session_id: uuid.UUID | None
+) -> str:
     """Run one tool call and return its JSON result string.
 
     Never raises: malformed arguments, unknown tools, and handler failures are
@@ -65,9 +61,11 @@ async def _execute_tool(db: AsyncSession, tool_name: str, raw_arguments: str, me
         return json.dumps({"error": "Invalid tool arguments: not valid JSON. Please retry the call."})
 
     try:
-        if tool_name == "cancel_booking":
-            return await handler(db, tool_args, messages)
-        return await handler(db, tool_args)
+        # A savepoint: a database error in one tool must not stop the turn from being saved.
+        async with db.begin_nested():
+            if tool_name == "cancel_booking":
+                return await handler(db, tool_args, session_id)
+            return await handler(db, tool_args)
     except Exception:
         logger.exception("Tool %s failed", tool_name)
         return json.dumps({"error": "Tool execution failed due to an internal error."})
@@ -78,8 +76,11 @@ def _shorten_for_model(tool_name: str, data: dict) -> dict:
 
     A long flight list is rendered by the UI from tool_results, so the model
     doesn't need every field of it. Returns a new dict: `data` itself goes to
-    the UI and must stay complete.
+    the UI and must stay complete. The cancellation ID is for the button only.
     """
+    if tool_name == "cancel_booking":
+        return {key: value for key, value in data.items() if key != "cancellation_id"}
+
     flights = data.get("flights", [])
     if tool_name != "search_flights" or len(flights) <= MAX_FULL_FLIGHTS:
         return data
@@ -97,21 +98,23 @@ def _log_usage(usage) -> None:
     )
 
 
-async def run_agent(db: AsyncSession, user_message: str, conversation_history: list[dict] = None) -> dict:
+async def run_agent(
+    db: AsyncSession, user_message: str, history: list[dict] | None = None, session_id: uuid.UUID | None = None
+) -> dict:
     """
-    Main agent function. Takes a user message and conversation history,
+    Main agent function. Takes a user message and the stored history,
     runs the OpenAI agent loop, returns the assistant's response.
 
     Args:
         db: Database session for tool execution
         user_message: The user's current message
-        conversation_history: Previous messages in OpenAI format [{"role": "...", "content": "..."}]
-                              If None, starts a new conversation.
+        history: Stored messages of the session in OpenAI format. None starts a new conversation.
+        session_id: The chat session, needed to ask the user to confirm a cancellation.
 
     Returns:
         {
             "response": "The assistant's text response",
-            "conversation_history": [...updated messages list...],
+            "new_messages": [...messages of this turn, to be stored...],
             "tool_calls_made": ["search_flights", "get_booking"],  # tools used in this turn
             "tool_results": [{"tool": "search_flights", "data": {...}}, ...]  # raw tool output
         }
@@ -121,9 +124,10 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
     # current_datetime stays accurate; it is never persisted in the stored history.
     messages = [{"role": "system", "content": get_system_prompt()}]
 
-    if conversation_history:
-        messages.extend(_truncate_history(conversation_history))
+    if history:
+        messages.extend(_truncate_history(history))
 
+    turn_start = len(messages)
     messages.append({"role": "user", "content": user_message})
 
     tools_used = []
@@ -167,7 +171,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
                 if tool_name not in tools_used:
                     tools_used.append(tool_name)
 
-                result = await _execute_tool(db, tool_name, tool_call.function.arguments, messages)
+                result = await _execute_tool(db, tool_name, tool_call.function.arguments, session_id)
 
                 try:
                     parsed_result = json.loads(result)
@@ -196,19 +200,19 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
                 "content": final_response,
             })
 
-            updated_history = [m for m in messages if m["role"] != "system"]
-
             return {
                 "response": final_response,
-                "conversation_history": updated_history,
+                "new_messages": messages[turn_start:],
                 "tool_calls_made": tools_used,
                 "tool_results": tool_results_data,
             }
 
     # Safety: if we hit MAX_TOOL_ROUNDS, return what we have
+    apology = "I apologize, but I'm having difficulty processing your request. Could you please try rephrasing it?"
+    messages.append({"role": "assistant", "content": apology})
     return {
-        "response": "I apologize, but I'm having difficulty processing your request. Could you please try rephrasing it?",
-        "conversation_history": [m for m in messages if m["role"] != "system"],
+        "response": apology,
+        "new_messages": messages[turn_start:],
         "tool_calls_made": tools_used,
         "tool_results": tool_results_data,
     }
