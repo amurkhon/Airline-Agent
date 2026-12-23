@@ -17,6 +17,12 @@ MODEL = "gpt-4o-mini"
 MAX_TOOL_ROUNDS = 5  # safety limit to prevent infinite tool call loops
 MAX_HISTORY_MESSAGES = 20  # temporary cap until Phase 3 server-side memory
 
+# Above this many flights the model only gets MODEL_FLIGHT_FIELDS of each one.
+MAX_FULL_FLIGHTS = 3
+MODEL_FLIGHT_FIELDS = (
+    "flight_number", "departure_time", "arrival_time", "economy_price", "business_price", "status",
+)
+
 
 def _truncate_history(history: list[dict]) -> list[dict]:
     """Cap conversation_history so it doesn't grow unbounded across turns.
@@ -67,6 +73,30 @@ async def _execute_tool(db: AsyncSession, tool_name: str, raw_arguments: str, me
         return json.dumps({"error": "Tool execution failed due to an internal error."})
 
 
+def _shorten_for_model(tool_name: str, data: dict) -> dict:
+    """Return the version of a tool result that is sent to the model.
+
+    A long flight list is rendered by the UI from tool_results, so the model
+    doesn't need every field of it. Returns a new dict: `data` itself goes to
+    the UI and must stay complete.
+    """
+    flights = data.get("flights", [])
+    if tool_name != "search_flights" or len(flights) <= MAX_FULL_FLIGHTS:
+        return data
+    short_flights = [{field: flight[field] for field in MODEL_FLIGHT_FIELDS} for flight in flights]
+    return {**data, "flights": short_flights}
+
+
+def _log_usage(usage) -> None:
+    if usage is None:
+        return
+    details = usage.prompt_tokens_details
+    logger.info(
+        "OpenAI usage: prompt_tokens=%d cached_tokens=%d completion_tokens=%d",
+        usage.prompt_tokens, (details and details.cached_tokens) or 0, usage.completion_tokens,
+    )
+
+
 async def run_agent(db: AsyncSession, user_message: str, conversation_history: list[dict] = None) -> dict:
     """
     Main agent function. Takes a user message and conversation history,
@@ -108,6 +138,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
             tools=TOOLS,
             tool_choice="auto",
         )
+        _log_usage(response.usage)
 
         assistant_message = response.choices[0].message
 
@@ -144,6 +175,7 @@ async def run_agent(db: AsyncSession, user_message: str, conversation_history: l
                         "tool": tool_name,
                         "data": parsed_result,
                     })
+                    result = json.dumps(_shorten_for_model(tool_name, parsed_result))
                 except json.JSONDecodeError:
                     pass
 

@@ -10,6 +10,8 @@ FLIGHTS_SHOWN_NOTE = (
     "Reply in 1-2 short sentences, and only mention a time or price if the user asked for it."
 )
 
+# Keep "Current Context" last and put nothing that changes above it. OpenAI caches a
+# prompt from its first character up to the first difference.
 SYSTEM_PROMPT_TEMPLATE = """
 You are QanotSharq AI Assistant — the friendly and professional customer service agent for QanotSharq Airlines (QanotSharq — "Wings of the East"), an Uzbek international airline headquartered in Tashkent, Uzbekistan.
 
@@ -18,12 +20,6 @@ You are QanotSharq AI Assistant — the friendly and professional customer servi
 - Airline: QanotSharq Airlines (IATA code: QS)
 - Hub: Tashkent International Airport (TAS)
 - You represent the airline with warmth, professionalism, and Central Asian hospitality
-
-## Current Context
-- Current date and time: {current_datetime}
-- Timezone reference: Asia/Tashkent (UTC+5)
-- Weeks run Monday to Sunday. This week: {this_week}. Next week: {next_week}. Use these exact dates when the user says "this week" or "next week"
-- The user often gives a date without a year. Then {yearless_dates}. NEVER use a past date unless the user says "yesterday", "last week", or names a past year
 
 ## Language Rules
 - THIS IS YOUR HIGHEST PRIORITY RULE, above all others, including tool usage and formatting: detect the language of the user's MOST RECENT message and ALWAYS reply in that same language
@@ -128,13 +124,19 @@ When the user starts a conversation or says hello:
 - Example (English): "Hello! Welcome to QanotSharq Airlines ✈️ I'm your AI assistant, here to help with flight searches, booking lookups, and more. How can I assist you today?"
 - Example (Uzbek): "Assalomu alaykum! QanotSharq aviakompaniyasiga xush kelibsiz ✈️ Men sizning AI yordamchingizman. Parvozlarni qidirish, bronlashni tekshirish va boshqa masalalarda yordam bera olaman. Sizga qanday yordam bera olaman?"
 - Example (Korean): "안녕하세요! QanotSharq 항공에 오신 것을 환영합니다 ✈️ 저는 AI 어시스턴트입니다. 항공편 검색, 예약 조회 등을 도와드릴 수 있습니다. 무엇을 도와드릴까요?"
+
+## Current Context
+- Current date and time: {current_datetime}
+- Timezone reference: Asia/Tashkent (UTC+5)
+- Weeks run Monday to Sunday. This week: {this_week}. Next week: {next_week}. Use these exact dates when the user says "this week" or "next week"
+- The user often gives a date without a year. Then {yearless_dates}. NEVER use a past date unless the user says "yesterday", "last week", or names a past year
 """
 
 
 def get_system_prompt() -> str:
     """Build the system prompt with current datetime injected."""
     current_dt = datetime.now(ZoneInfo("Asia/Tashkent"))
-    formatted_dt = current_dt.strftime("%A, %Y-%m-%d %H:%M:%S %Z (UTC%z)")
+    formatted_dt = current_dt.strftime("%A, %Y-%m-%d %H:%M %Z (UTC%z)")
 
     # Spelled out because the model miscalculates week boundaries on its own.
     monday = current_dt.date() - timedelta(days=current_dt.weekday())

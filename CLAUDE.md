@@ -29,7 +29,11 @@ uvicorn app.main:app --reload   # serves http://localhost:8000, docs at /docs
 alembic revision --autogenerate -m "description"
 ```
 
-There is no lint, format, or pytest setup. Testing is manual:
+There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or OpenAI key:
+
+- `python -m unittest tests.test_cancel_guard tests.test_fewer_tokens`
+
+The rest is manual:
 
 - `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens). Some checks are brittle on wording, e.g. the invalid-PNR test requires the literal words "not found" in the reply.
 - `python -m app.services.flight_service` / `python -m app.services.booking_service` — `__main__` smoke tests against the seeded DB.
@@ -46,9 +50,11 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 ### Agent (`app/agent/`)
 
 - **The API is stateless.** The client sends the full `conversation_history` (OpenAI message format) on every request and gets the updated history back. History is capped at `MAX_HISTORY_MESSAGES = 20`, cut on a user-turn boundary so a `tool` message is never orphaned from its `assistant` `tool_calls` message (OpenAI rejects that).
-- The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime and is never stored in the returned history.
+- The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: OpenAI caches a prompt only up to the first difference.
 - Model is hardcoded: `MODEL = "gpt-4o-mini"`.
 - `run_agent` returns `response`, `conversation_history`, `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
+- **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field.
+- Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
 
 ### Tools
