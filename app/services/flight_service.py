@@ -1,7 +1,7 @@
 """Business logic for querying flight data."""
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -37,7 +37,7 @@ def _local_arrival(flight: Flight):
     return flight.arrival_time.astimezone(ZoneInfo(flight.destination_airport.timezone))
 
 
-def _flight_search_dict(flight: Flight) -> dict:
+def flight_search_dict(flight: Flight) -> dict:
     return {
         "flight_number": flight.flight_number,
         "origin": flight.origin,
@@ -115,7 +115,22 @@ async def search_flights(
     )
     result = await db.execute(stmt)
     flights = [f for f in result.scalars().all() if start <= _local_date(f) <= end]
-    return [_flight_search_dict(f) for f in flights]
+    return [flight_search_dict(f) for f in flights]
+
+
+async def find_flight(db: AsyncSession, flight_number: str, day: date, lock: bool = False) -> Optional[Flight]:
+    """The flight with this number that leaves on `day`, local date at its origin. `lock` is for changing it."""
+    stmt = (
+        select(Flight)
+        .where(Flight.flight_number == _normalize_flight_number(flight_number))
+        .options(selectinload(Flight.origin_airport), selectinload(Flight.destination_airport))
+    )
+    flight = next((f for f in (await db.execute(stmt)).scalars() if _local_date(f) == day), None)
+    if flight is None or not lock:
+        return flight
+    # key_share: don't wait for bookings that only reference the flight.
+    locked = stmt.where(Flight.id == flight.id).with_for_update(key_share=True)
+    return (await db.execute(locked.execution_options(populate_existing=True))).scalar_one_or_none()
 
 
 async def get_flight_status(db: AsyncSession, flight_number: str, date: Optional[str] = None) -> Optional[dict]:

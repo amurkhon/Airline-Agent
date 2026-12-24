@@ -76,6 +76,36 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "prepare_booking",
+            "description": (
+                "Prepare a NEW booking of a flight. Books nothing: the app shows a button that opens the "
+                "booking page, and only the user confirming there books. Never guess a value: leave out "
+                "what the user hasn't said, and the tool tells you what to ask."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "origin": {"type": "string", "description": "Origin airport code, e.g. TAS"},
+                    "destination": {"type": "string", "description": "Destination airport code, e.g. ICN"},
+                    "date": {"type": "string", "description": "Departure date in YYYY-MM-DD format"},
+                    "flight_number": {"type": "string", "description": "Flight number from search_flights, e.g. QS-101"},
+                    "passengers": {
+                        "type": "integer",
+                        "description": "How many people fly, 1-9. Leave out unless the user said it.",
+                    },
+                    "fare_class": {
+                        "type": "string",
+                        "enum": ["economy", "business"],
+                        "description": "Leave out unless the user chose it.",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_booking",
             "description": (
                 "Look up a booking/reservation by PNR (booking reference) code and the passenger's last "

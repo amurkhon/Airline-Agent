@@ -193,6 +193,11 @@ def build_bookings(passengers: list[Passenger], flights: list[Flight]) -> list[B
         else:
             booked_at = now - timedelta(days=random.randint(1, 60))
             cancelled_at = None
+            # economy_seats and business_seats are the seats left.
+            if fare_class == "business":
+                flight.business_seats -= 1
+            else:
+                flight.economy_seats -= 1
 
         bookings.append(
             Booking(

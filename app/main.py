@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api.routes import bookings, chat, flights
+from app.api.routes import booking, bookings, chat, flights
 from app.config import settings
 from app.db.database import engine, short_engine
 
@@ -40,6 +40,7 @@ app.add_middleware(
 )
 
 app.include_router(chat.router, prefix="/api")
+app.include_router(booking.router, prefix="/api")
 if settings.DEBUG:  # no access control: anyone could read every booking
     app.include_router(flights.router, prefix="/api")
     app.include_router(bookings.router, prefix="/api")

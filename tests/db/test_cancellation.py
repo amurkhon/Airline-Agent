@@ -100,7 +100,7 @@ class CancellationTest(DatabaseTestCase):
         before = await self.table("bookings")
         context = ToolContext(session_id=uuid.UUID(session_id), client_ip="x", user_messages=[LAST_NAME])
         args = {"pnr_code": PNR, "last_name": LAST_NAME, "flight_number": "QS-101", "origin": "TAS",
-                "destination": "ICN", "date": "2027-01-05"}
+                "destination": "ICN", "date": "2027-01-05", "passengers": 1, "fare_class": "economy"}
         for handler in TOOL_HANDLERS.values():
             async with async_session() as db:
                 await handler(db, args, context)
@@ -122,7 +122,7 @@ class CancellationTest(DatabaseTestCase):
 
     async def test_page_shows_what_will_be_cancelled(self):
         page = (await self.open_page(*await self.ask())).json()
-        self.assertEqual(page["passenger"], f"Ali {LAST_NAME}")
+        self.assertEqual(page["passengers"], [f"Ali {LAST_NAME}"])
         self.assertEqual(page["flight"]["origin_city"], "Tashkent")
         self.assertEqual((page["refund_amount"], page["status"]), (REFUND, "pending"))
 

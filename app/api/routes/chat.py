@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.agent import run_agent
 from app.api.dependencies import get_db
-from app.services.booking_write_service import CancellationRefused, answer_cancellation
+from app.services.booking_write_service import Refused, answer_cancellation
 from app.services.cancellation_service import get_cancellation
 from app.services.conversation_service import (
     add_messages, get_or_create_session, get_visible_messages, load_history,
@@ -56,7 +56,7 @@ class CancellationAnswer(BaseModel):
 class Cancellation(BaseModel):
     status: str = Field(..., description="pending, cancelled, kept or expired")
     flight: dict
-    passenger: str
+    passengers: list[str]
     refund_amount: float
     expires_at: str
 
@@ -142,10 +142,7 @@ async def _answer_cancellation(
 ):
     try:
         await answer_cancellation(db, cancellation_id, session_id, confirmed, answer.expected_refund)
-    except CancellationRefused as e:
-        content = {"detail": e.detail}
-        if e.refund_amount is not None:
-            content["refund_amount"] = float(e.refund_amount)
-        return JSONResponse(status_code=e.status_code, content=content)
+    except Refused as e:
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail, **e.extra})
     await db.commit()
     return await get_cancellation(db, cancellation_id, session_id)

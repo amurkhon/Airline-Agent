@@ -5,12 +5,12 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.database import short_session
-from app.models import Booking, FailedLookup, Passenger, VerifiedBooking
+from app.models import Booking, BookingPassenger, FailedLookup, Passenger, VerifiedBooking
 
 ATTEMPT_WINDOW = timedelta(hours=1)
 MAX_FAILURES_PER_SESSION = 5
@@ -70,12 +70,14 @@ async def check_booking_access(
 
         stmt = (
             select(Booking.id, Passenger.last_name)
-            .join(Passenger, Booking.passenger_id == Passenger.id)
+            .outerjoin(BookingPassenger, BookingPassenger.booking_id == Booking.id)
+            .join(Passenger, or_(Passenger.id == Booking.passenger_id, Passenger.id == BookingPassenger.passenger_id))
             .where(Booking.pnr_code == pnr_code)
         )
-        row = (await db.execute(stmt)).one_or_none()
-        if row is not None and normalize_name(row.last_name) == normalize_name(last_name):
-            return row.id
+        # In a group booking the last name of any passenger will do.
+        for row in await db.execute(stmt):
+            if normalize_name(row.last_name) == normalize_name(last_name):
+                return row.id
 
         await db.execute(delete(FailedLookup).where(FailedLookup.created_at <= window_start))
         db.add(FailedLookup(session_id=session_id, ip=client_ip))

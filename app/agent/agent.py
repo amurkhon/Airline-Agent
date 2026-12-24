@@ -76,10 +76,10 @@ def _shorten_for_model(tool_name: str, data: dict) -> dict:
 
     A long flight list is rendered by the UI from tool_results, so the model
     doesn't need every field of it. Returns a new dict: `data` itself goes to
-    the UI and must stay complete. The model has no use for the link to the cancellation page.
+    the UI and must stay complete. The links to the pages are for the buttons only.
     """
-    if tool_name == "request_cancellation":
-        return {key: value for key, value in data.items() if key != "cancel_url"}
+    if tool_name in ("prepare_booking", "request_cancellation"):
+        return {key: value for key, value in data.items() if key not in ("booking_url", "cancel_url")}
 
     flights = data.get("flights", [])
     if tool_name != "search_flights" or len(flights) <= MAX_FULL_FLIGHTS:

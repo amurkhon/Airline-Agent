@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import PendingCancellation
 from app.services.access_service import is_verified
-from app.services.booking_service import flight_to_dict, get_cancellation_error, get_refund, load_booking
+from app.services.booking_service import flight_to_dict, get_cancellation_error, get_refund, load_booking, passenger_names
 
 CONFIRMATION_LIFETIME = timedelta(minutes=10)
 
@@ -75,7 +75,7 @@ async def get_cancellation(db: AsyncSession, cancellation_id: uuid.UUID, session
     return {
         "status": _current_status(pending),
         "flight": flight_to_dict(booking.flight),
-        "passenger": f"{booking.passenger.first_name} {booking.passenger.last_name}",
+        "passengers": passenger_names(booking),
         "refund_amount": float(refund),
         "expires_at": pending.expires_at.isoformat(),
     }

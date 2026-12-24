@@ -5,7 +5,7 @@ import re
 _ENGLISH = re.compile(r"\b(the|is|are|my|me|i|please|show|what|cancel|booking|flights?|from|and|yes)\b", re.I)
 # Words and word starts that English and the other Latin-script languages don't have.
 _UZBEK = re.compile(
-    r"[og]['’‘ʻ`]|\b(va|bilan|uchun|kerak|iltimos|rahmat|salom|assalomu|nega|qachon|bugun|ertaga)\b"
+    r"[og]['’‘ʻ`]|\b(va|bilan|uchun|kerak|iltimos|rahmat|salom|assalomu|nega|qachon|bugun|ertaga|kishi|odam|ekonom|biznes)\b"
     r"|\b(bron(im|ni|lash)|familiya|parvoz|reys|bekor|qil(ing|ish|a)|bormi|mumkinmi|toshkent)",
     re.I,
 )

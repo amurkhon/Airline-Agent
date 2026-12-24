@@ -9,7 +9,8 @@ from alembic import context
 from app.config import settings
 from app.db.database import Base
 from app.models import (
-    Airport, Booking, ChatSession, Conversation, FailedLookup, Flight, Passenger, PendingCancellation, VerifiedBooking,
+    Airport, Booking, BookingPassenger, ChatSession, Conversation, FailedLookup, Flight, Passenger,
+    PendingCancellation, VerifiedBooking,
 )
 
 # this is the Alembic Config object, which provides

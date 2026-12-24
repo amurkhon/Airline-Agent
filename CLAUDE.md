@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and the OpenAI SDK.
 
-**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, five tools, the system prompt, and the REST/chat routes are all real code. Phase 3 (server-side conversation history) is done too. Phases 2, 4 and 5 (RAG, multi-model, production hardening) have not started.
+**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, six tools, the system prompt, and the REST/chat routes are all real code. Phase 3 (server-side conversation history) is done too. Phases 2, 4 and 5 (RAG, multi-model, production hardening) have not started.
 
 **Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
@@ -35,7 +35,7 @@ There is no lint, format, or pytest setup. Unit tests use `unittest` and need no
 
 Database tests mock OpenAI but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking`
 
 The rest is manual:
 
@@ -59,13 +59,13 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 - The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: OpenAI caches a prompt only up to the first difference.
 - Model is hardcoded: `MODEL = "gpt-4o-mini"`.
 - `run_agent` returns `response`, `new_messages` (this turn, to be stored), `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
-- **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url`.
+- **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url` or `booking_url`.
 - Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
 
 ### Tools
 
-Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `request_cancellation`. **Adding or changing a tool touches three places:**
+Six tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `prepare_booking`, `request_cancellation`. **Adding or changing a tool touches three places:**
 
 1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict, context: ToolContext) -> str`, returning a JSON string. `context` has what the server knows (session, IP, what the user typed); never take identity from `args`. Let exceptions propagate; `_execute_tool` handles them.
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
@@ -78,6 +78,20 @@ A booking opens only with its PNR and the passenger's last name (`access_service
 - `get_booking` checks both, then stores a `VerifiedBooking` for the session. `request_cancellation` works only for a verified booking, and `get_passenger_bookings` takes no arguments: it lists the bookings of verified passengers.
 - A wrong PNR and a wrong name get the same answer. Failures are limited to 5 per session and 20 per IP in an hour. They are written in a separate short transaction (`short_session`), so a rolled-back turn or parallel guesses don't get around the limit.
 - **Names are always as in the passport, in the letters A-Z, and never transliterated.** The handler refuses, without a lookup and without counting a failure, a name in other letters or one the user didn't type in this session.
+
+### Making a booking
+
+Same idea as cancelling: the agent prepares, the user decides on the page.
+
+1. The `prepare_booking` tool needs flight number, date, passengers (1-9) and fare class. What is missing comes back in `missing`, and the agent asks. It writes nothing and returns the price and `booking_url` (`/booking?flight_number=...`), which the model doesn't get.
+2. The page loads flights and prices from `/api/booking/flights`. A price in the URL is ignored. Passenger names are entered only there, in the letters A-Z.
+3. `POST /api/booking` calls `create_booking()` in `booking_write_service.py`. It locks the flight, checks seats and compares `expected_total` (409 with the new `total_price`). The same `idempotency_key` returns the first booking.
+4. With a known `X-Session-ID` the booking is verified for that session and stored as a `[Booking update]` system message.
+
+- A group has one PNR. `Booking.passenger` is the first passenger, `booking_passengers` holds the others. Any passenger's last name opens the booking.
+- Every booking creates new `Passenger` rows. Joining an existing one by name would open that person's other bookings.
+- `economy_seats` and `business_seats` are the seats **left**: booking takes them, cancelling gives them back.
+- `get_total_price()` in `booking_offer_service.py` is the only place that prices a new booking.
 
 ### Cancelling a booking
 
@@ -95,7 +109,7 @@ Asking again in the same session expires the older request for that booking. The
 ### Services and models
 
 - Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
-- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
+- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
 ## Conventions and gotchas
@@ -113,6 +127,7 @@ Asking again in the same session expires the older request for that booking. The
 - Whoever has a `session_id` can read and continue that chat. Sessions are never deleted.
 - A chat request holds a database connection during its OpenAI calls, so the pool limits parallel chats (15 by default).
 - Cancellation refunds the full `total_price` with no fare rules.
+- Anyone can create bookings without a limit and use up the seats. Request limits come with production hardening.
 - No handling for OpenAI rate limits or timeouts beyond the generic 500. CORS is `allow_origins=["*"]` with credentials.
 
 ## Routes
@@ -125,6 +140,9 @@ Asking again in the same session expires the older request for that booking. The
 | GET    | `/api/chat/cancellations/{id}`       | Data for the cancellation page (`X-Session-ID` header) |
 | POST   | `/api/chat/cancellations/{id}/confirm` | Cancel the booking (`X-Session-ID` header)        |
 | POST   | `/api/chat/cancellations/{id}/decline` | Keep the booking (`X-Session-ID` header)          |
+| GET    | `/api/booking/airports`              | Airports for the booking page                       |
+| GET    | `/api/booking/flights?date=` + `flight_number=` or `origin=&destination=` | Bookable flights with prices |
+| POST   | `/api/booking`                       | Create a booking (optional `X-Session-ID` header)   |
 | GET    | `/api/flights?origin=&destination=&date=` | Search flights (debug)                         |
 | GET    | `/api/flights/status/{flight_number}?date=` | Flight status (debug)                        |
 | GET    | `/api/flights/airports`              | List airports (debug)                               |

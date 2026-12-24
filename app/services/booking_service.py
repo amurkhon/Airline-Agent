@@ -34,6 +34,10 @@ def flight_to_dict(flight: Flight) -> dict:
     }
 
 
+def passenger_names(booking: Booking) -> list[str]:
+    return [f"{p.first_name} {p.last_name}" for p in (booking.passenger, *booking.other_passengers)]
+
+
 async def load_booking(db: AsyncSession, pnr_code: str, lock: bool = False) -> Optional[Booking]:
     """The booking with its passenger, flight and airports. `lock` is for changing it."""
     stmt = (
@@ -41,6 +45,7 @@ async def load_booking(db: AsyncSession, pnr_code: str, lock: bool = False) -> O
         .where(Booking.pnr_code == pnr_code)
         .options(
             selectinload(Booking.passenger),
+            selectinload(Booking.other_passengers),
             selectinload(Booking.flight).selectinload(Flight.origin_airport),
             selectinload(Booking.flight).selectinload(Flight.destination_airport),
         )
@@ -67,6 +72,7 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
             # email and passport_no deliberately omitted: this dict reaches the
             # browser via /api/chat tool_results, and nothing downstream needs them.
         },
+        "other_passengers": passenger_names(booking)[1:],
         "flight": flight_to_dict(booking.flight),
         "fare_class": booking.fare_class,
         "seat_number": booking.seat_number,

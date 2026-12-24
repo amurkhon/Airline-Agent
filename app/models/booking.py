@@ -1,8 +1,9 @@
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, func
+from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -27,5 +28,18 @@ class Booking(Base):
     )
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 
+    # Sent by the booking page, so that a double click makes one booking.
+    idempotency_key: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid, unique=True)
+
     passenger = relationship("Passenger", backref="bookings")
+    other_passengers = relationship("Passenger", secondary="booking_passengers", order_by="Passenger.id")
     flight = relationship("Flight", backref="bookings")
+
+
+class BookingPassenger(Base):
+    """Everyone in a group booking except the first passenger, who is Booking.passenger."""
+
+    __tablename__ = "booking_passengers"
+
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.id", ondelete="CASCADE"), primary_key=True)
+    passenger_id: Mapped[int] = mapped_column(ForeignKey("passengers.id"), primary_key=True, index=True)
