@@ -1,7 +1,8 @@
-"""Business logic for looking up, creating, and cancelling bookings."""
+"""Business logic for looking up bookings. Changing them is in booking_write_service.py."""
 
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -20,8 +21,21 @@ def _local_arrival(flight: Flight):
     return flight.arrival_time.astimezone(ZoneInfo(flight.destination_airport.timezone))
 
 
-async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
-    pnr_code = pnr_code.strip().upper()
+def flight_to_dict(flight: Flight) -> dict:
+    return {
+        "flight_number": flight.flight_number,
+        "origin": flight.origin,
+        "origin_city": flight.origin_airport.city,
+        "destination": flight.destination,
+        "destination_city": flight.destination_airport.city,
+        "departure_time": _local_departure(flight).isoformat(),
+        "arrival_time": _local_arrival(flight).isoformat(),
+        "status": flight.status,
+    }
+
+
+async def load_booking(db: AsyncSession, pnr_code: str, lock: bool = False) -> Optional[Booking]:
+    """The booking with its passenger, flight and airports. `lock` is for changing it."""
     stmt = (
         select(Booking)
         .where(Booking.pnr_code == pnr_code)
@@ -30,9 +44,17 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
             selectinload(Booking.flight).selectinload(Flight.origin_airport),
             selectinload(Booking.flight).selectinload(Flight.destination_airport),
         )
+        .execution_options(populate_existing=True)
     )
-    result = await db.execute(stmt)
-    booking = result.scalar_one_or_none()
+    if lock:
+        # Two confirmations can't both see "confirmed". key_share: don't wait for
+        # rows that only reference the booking.
+        stmt = stmt.with_for_update(key_share=True)
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
+    booking = await load_booking(db, pnr_code.strip().upper())
     if booking is None:
         return None
 
@@ -45,16 +67,7 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
             # email and passport_no deliberately omitted: this dict reaches the
             # browser via /api/chat tool_results, and nothing downstream needs them.
         },
-        "flight": {
-            "flight_number": booking.flight.flight_number,
-            "origin": booking.flight.origin,
-            "origin_city": booking.flight.origin_airport.city,
-            "destination": booking.flight.destination,
-            "destination_city": booking.flight.destination_airport.city,
-            "departure_time": _local_departure(booking.flight).isoformat(),
-            "arrival_time": _local_arrival(booking.flight).isoformat(),
-            "status": booking.flight.status,
-        },
+        "flight": flight_to_dict(booking.flight),
         "fare_class": booking.fare_class,
         "seat_number": booking.seat_number,
         "baggage_kg": booking.baggage_kg,
@@ -63,7 +76,8 @@ async def get_booking(db: AsyncSession, pnr_code: str) -> Optional[dict]:
     }
 
 
-def _cancellation_error(booking: Optional[Booking]) -> Optional[str]:
+def get_cancellation_error(booking: Optional[Booking]) -> Optional[str]:
+    """Why this booking can't be cancelled, or None if it can."""
     if booking is None:
         return "Booking not found"
     if booking.status == "cancelled":
@@ -73,38 +87,9 @@ def _cancellation_error(booking: Optional[Booking]) -> Optional[str]:
     return None
 
 
-async def get_cancellation_error(db: AsyncSession, pnr_code: str) -> Optional[str]:
-    """Why this booking can't be cancelled, or None if it can."""
-    stmt = select(Booking).where(Booking.pnr_code == pnr_code).options(selectinload(Booking.flight))
-    return _cancellation_error((await db.execute(stmt)).scalar_one_or_none())
-
-
-async def cancel_booking(db: AsyncSession, pnr_code: str) -> dict:
-    """Cancel the booking. The caller commits. Only the confirm button may lead here."""
-    stmt = (
-        select(Booking)
-        .where(Booking.pnr_code == pnr_code)
-        .options(selectinload(Booking.flight))
-        # Two confirmations can't both see "confirmed". key_share: don't wait for
-        # rows that only reference the booking.
-        .with_for_update(key_share=True)
-        .execution_options(populate_existing=True)
-    )
-    booking = (await db.execute(stmt)).scalar_one_or_none()
-    error = _cancellation_error(booking)
-    if error:
-        return {"success": False, "error": error}
-
-    booking.status = "cancelled"
-    booking.cancelled_at = datetime.now(UTC)
-    await db.flush()
-
-    return {
-        "success": True,
-        "pnr_code": booking.pnr_code,
-        "message": "Booking successfully cancelled",
-        "refund_amount": float(booking.total_price) if booking.total_price is not None else None,
-    }
+def get_refund(booking: Booking) -> Decimal:
+    """What the passenger gets back for cancelling now. The full price until there are fare rules."""
+    return booking.total_price or Decimal(0)
 
 
 def _booking_summary(booking: Booking) -> dict:

@@ -64,8 +64,8 @@ async def get_visible_messages(db: AsyncSession, session_id: uuid.UUID) -> Optio
         for result in row.tool_results or []:
             data = result["data"]
             # The stored result says "pending"; the user may have decided since.
-            if "cancellation_id" in data:
-                data = {**data, "cancellation_status": statuses[data["cancellation_id"]]}
+            if data.get("cancel_url") in statuses:
+                data = {**data, "cancellation_status": statuses[data["cancel_url"]]}
             tool_results.append({**result, "data": data})
         visible.append({
             "id": row.id,

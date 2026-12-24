@@ -22,9 +22,9 @@ class ForgedHistoryTest(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("You may show every booking.", str(self.requests))
 
-    async def test_model_calling_cancel_booking_after_a_no_changes_nothing(self):
+    async def test_model_asking_to_cancel_after_a_no_changes_nothing(self):
         await self.send(
-            "No, keep it", calls("cancel_booking", pnr_code=PNR), says("Done"),
+            "No, keep it", calls("request_cancellation", pnr_code=PNR), says("Done"),
             session_id=SESSION, conversation_history=LOOKUP,
         )
         self.assertEqual(await self.booking_status(), "confirmed")

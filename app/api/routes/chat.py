@@ -1,16 +1,19 @@
 """Chat routes: talk to the AI agent, reload a session, answer a cancellation request."""
 
 import logging
+from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.agent import run_agent
 from app.api.dependencies import get_db
-from app.services.cancellation_service import CancellationRefused, resolve_cancellation
+from app.services.booking_write_service import CancellationRefused, answer_cancellation
+from app.services.cancellation_service import get_cancellation
 from app.services.conversation_service import (
     add_messages, get_or_create_session, get_visible_messages, load_history,
 )
@@ -46,10 +49,16 @@ class SessionMessages(BaseModel):
     messages: list[VisibleMessage]
 
 
-class CancellationResult(BaseModel):
-    status: str = Field(..., description="cancelled or kept")
-    pnr_code: str
-    refund_amount: Optional[float]
+class CancellationAnswer(BaseModel):
+    expected_refund: Decimal = Field(..., description="The refund the page showed; refused if it has changed")
+
+
+class Cancellation(BaseModel):
+    status: str = Field(..., description="pending, cancelled, kept or expired")
+    flight: dict
+    passenger: str
+    refund_amount: float
+    expires_at: str
 
 
 # A header, not a URL parameter: whoever has the session ID can read the chat, and URLs end up in logs.
@@ -101,33 +110,42 @@ async def messages(session_id: UUID = SessionHeader, db: AsyncSession = Depends(
     return SessionMessages(messages=visible)
 
 
-@router.post("/cancellations/{cancellation_id}/confirm", response_model=CancellationResult)
+@router.get("/cancellations/{cancellation_id}", response_model=Cancellation)
+async def cancellation(cancellation_id: UUID, session_id: UUID = SessionHeader, db: AsyncSession = Depends(get_db)):
+    """What the cancellation page shows. Changes nothing."""
+    details = await get_cancellation(db, cancellation_id, session_id)
+    if details is None:
+        raise HTTPException(status_code=404, detail="Cancellation request not found")
+    return details
+
+
+@router.post("/cancellations/{cancellation_id}/confirm", response_model=Cancellation)
 async def confirm_cancellation(
-    cancellation_id: UUID, session_id: UUID = SessionHeader, db: AsyncSession = Depends(get_db)
+    cancellation_id: UUID, answer: CancellationAnswer, session_id: UUID = SessionHeader,
+    db: AsyncSession = Depends(get_db),
 ):
-    """The "Confirm cancellation" button. The only place where a booking is cancelled."""
-    return await _answer_cancellation(db, cancellation_id, session_id, confirmed=True)
+    """The "Cancel my booking" button. The only place where a booking is cancelled."""
+    return await _answer_cancellation(db, cancellation_id, session_id, answer, confirmed=True)
 
 
-@router.post("/cancellations/{cancellation_id}/decline", response_model=CancellationResult)
+@router.post("/cancellations/{cancellation_id}/decline", response_model=Cancellation)
 async def decline_cancellation(
-    cancellation_id: UUID, session_id: UUID = SessionHeader, db: AsyncSession = Depends(get_db)
+    cancellation_id: UUID, answer: CancellationAnswer, session_id: UUID = SessionHeader,
+    db: AsyncSession = Depends(get_db),
 ):
     """The "Keep booking" button."""
-    return await _answer_cancellation(db, cancellation_id, session_id, confirmed=False)
+    return await _answer_cancellation(db, cancellation_id, session_id, answer, confirmed=False)
 
 
-async def _answer_cancellation(db: AsyncSession, cancellation_id: UUID, session_id: UUID, confirmed: bool) -> dict:
+async def _answer_cancellation(
+    db: AsyncSession, cancellation_id: UUID, session_id: UUID, answer: CancellationAnswer, confirmed: bool
+):
     try:
-        result = await resolve_cancellation(db, cancellation_id, session_id, confirmed)
+        await answer_cancellation(db, cancellation_id, session_id, confirmed, answer.expected_refund)
     except CancellationRefused as e:
-        raise HTTPException(status_code=e.status_code, detail=e.detail) from e
-
-    if confirmed:
-        outcome = f"Booking {result['pnr_code']} is now cancelled. Refund: {result['refund_amount']} USD."
-    else:
-        outcome = f"The user chose to keep booking {result['pnr_code']}. It was not cancelled."
-    # Only the server can write a system message, so the model can trust this one.
-    await add_messages(db, session_id, [{"role": "system", "content": f"[Cancellation update] {outcome}"}])
+        content = {"detail": e.detail}
+        if e.refund_amount is not None:
+            content["refund_amount"] = float(e.refund_amount)
+        return JSONResponse(status_code=e.status_code, content=content)
     await db.commit()
-    return result
+    return await get_cancellation(db, cancellation_id, session_id)

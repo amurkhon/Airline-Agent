@@ -59,13 +59,13 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 - The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: OpenAI caches a prompt only up to the first difference.
 - Model is hardcoded: `MODEL = "gpt-4o-mini"`.
 - `run_agent` returns `response`, `new_messages` (this turn, to be stored), `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
-- **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancellation_id`.
+- **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url`.
 - Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
 
 ### Tools
 
-Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `cancel_booking`. **Adding or changing a tool touches three places:**
+Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `request_cancellation`. **Adding or changing a tool touches three places:**
 
 1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict, context: ToolContext) -> str`, returning a JSON string. `context` has what the server knows (session, IP, what the user typed); never take identity from `args`. Let exceptions propagate; `_execute_tool` handles them.
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
@@ -75,19 +75,22 @@ Five tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger
 
 A booking opens only with its PNR and the passenger's last name (`access_service.py`).
 
-- `get_booking` checks both, then stores a `VerifiedBooking` for the session. `cancel_booking` works only for a verified booking, and `get_passenger_bookings` takes no arguments: it lists the bookings of verified passengers.
+- `get_booking` checks both, then stores a `VerifiedBooking` for the session. `request_cancellation` works only for a verified booking, and `get_passenger_bookings` takes no arguments: it lists the bookings of verified passengers.
 - A wrong PNR and a wrong name get the same answer. Failures are limited to 5 per session and 20 per IP in an hour. They are written in a separate short transaction (`short_session`), so a rolled-back turn or parallel guesses don't get around the limit.
 - **Names are always as in the passport, in the letters A-Z, and never transliterated.** The handler refuses, without a lookup and without counting a failure, a name in other letters or one the user didn't type in this session.
 
 ### Cancelling a booking
 
-The model never cancels; the user's button press does.
+The agent prepares, the user decides. The final button is on a page of the site, never in the chat.
 
-1. The `cancel_booking` tool creates a `PendingCancellation` that lives 10 minutes and returns the booking with `requires_confirmation` and `cancellation_id`. The UI shows "Confirm cancellation" and "Keep booking".
-2. `/confirm` or `/decline` calls `resolve_cancellation()`, which locks the request row and checks session (404), used (409) and expiry (410). `cancel_booking()` in `booking_service.py` then locks the booking row, so parallel clicks cancel once. Nothing else may call it.
-3. The outcome is stored as a `system` message starting with `[Cancellation update]`. The model sees it, the user doesn't.
+1. The `request_cancellation` tool creates a `PendingCancellation` that lives 10 minutes and returns the flight, `refund_amount` and `cancel_url` (`/cancel/<request ID>`). The UI shows a card with one button that opens the page. The model doesn't get the link.
+2. The page loads `GET /api/chat/cancellations/{id}`. Another session gets 404.
+3. `/confirm` and `/decline` call `answer_cancellation()`. It locks the request, then the booking, and refuses if the request expired (410), the booking can't be cancelled, or the refund is no longer `expected_refund` (409 with the new amount). `expected_refund` is what the page showed; it is only compared, never paid. A second press returns the first result.
+4. The outcome is stored as a `system` message starting with `[Cancellation update]`. The model sees it, the user doesn't.
 
-Asking again in the same session expires the older buttons for that booking.
+Asking again in the same session expires the older request for that booking. The refund comes only from `get_refund()` in `booking_service.py`.
+
+**`booking_write_service.py` is the only code that changes bookings.** Nothing under `app/agent` may import it, directly or through another service; a test checks this.
 
 ### Services and models
 
@@ -119,6 +122,7 @@ Asking again in the same session expires the older buttons for that booking.
 | GET    | `/`                                  | Health check                                        |
 | POST   | `/api/chat`                          | Converse with the AI assistant                      |
 | GET    | `/api/chat/messages`                 | Visible messages of a session (`X-Session-ID` header) |
+| GET    | `/api/chat/cancellations/{id}`       | Data for the cancellation page (`X-Session-ID` header) |
 | POST   | `/api/chat/cancellations/{id}/confirm` | Cancel the booking (`X-Session-ID` header)        |
 | POST   | `/api/chat/cancellations/{id}/decline` | Keep the booking (`X-Session-ID` header)          |
 | GET    | `/api/flights?origin=&destination=&date=` | Search flights (debug)                         |

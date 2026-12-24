@@ -38,6 +38,11 @@ def next_january_5() -> str:
     today = date.today()
     return date(today.year + (today > date(today.year, 1, 5)), 1, 5).isoformat()
 
+def test_new_booking() -> dict:
+    """The user picks a flight to book. They can't have a PNR yet."""
+    first = test_chat("Ertaga Toshkentdan Seulga reys bormi?")
+    return first and test_chat("Shuni bron qilmoqchiman", first["session_id"])
+
 def run_tests():
     passed = 0
     failed = 0
@@ -111,6 +116,11 @@ def run_tests():
                 t["tool"] == "get_booking" and t["data"].get("message", "").startswith("Booking not found")
                 for t in r["tool_results"]
             )
+        },
+        {
+            "name": "New booking doesn't ask for a PNR",
+            "action": test_new_booking,
+            "check": lambda r: r and "PNR" not in r["response"] and "get_booking" not in r["tool_calls_made"]
         },
         {
             "name": "Airport listing works",

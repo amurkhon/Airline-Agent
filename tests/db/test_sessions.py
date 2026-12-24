@@ -55,14 +55,14 @@ class SessionTest(DatabaseTestCase):
 
     async def test_failed_turn_stores_nothing(self):
         # Fails after a tool has run and created a pending cancellation.
-        response = await self.send("Cancel it", calls("cancel_booking", pnr_code=PNR), RuntimeError("OpenAI is down"))
+        response = await self.send("Cancel it", calls("request_cancellation", pnr_code=PNR), RuntimeError("OpenAI is down"))
         self.assertEqual(response.status_code, 500)
         self.assertNotIn("OpenAI is down", response.text)
         self.assertEqual(await self.row_counts(), (0, 0))
 
     async def test_database_error_in_a_tool_does_not_lose_the_turn(self):
         # PostgreSQL rejects a NUL character, which aborts the transaction.
-        response = await self.send("Show it", calls("cancel_booking", pnr_code="A\x00B"), says("Sorry"))
+        response = await self.send("Show it", calls("request_cancellation", pnr_code="A\x00B"), says("Sorry"))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(await self.row_counts(), (1, 4))
 

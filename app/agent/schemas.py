@@ -105,11 +105,11 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "cancel_booking",
+            "name": "request_cancellation",
             "description": (
-                "Start cancelling a booking by PNR code. Does not cancel it: the app shows the booking "
-                "with a confirm button, and only the user pressing it cancels. Use as soon as the user "
-                "asks to cancel."
+                "Prepare the cancellation of a booking by PNR code. Does not cancel it: the app shows a "
+                "button that opens a page, and only the user confirming there cancels. Use as soon as "
+                "the user asks to cancel."
             ),
             "parameters": {
                 "type": "object",

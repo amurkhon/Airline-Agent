@@ -1,39 +1,32 @@
-"""Cancelling a booking in two steps: the assistant asks, the user's button press decides."""
+"""Preparing a cancellation. Nothing here changes a booking, so the agent may use it."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import PendingCancellation
 from app.services.access_service import is_verified
-from app.services.booking_service import cancel_booking, get_booking, get_cancellation_error
+from app.services.booking_service import flight_to_dict, get_cancellation_error, get_refund, load_booking
 
 CONFIRMATION_LIFETIME = timedelta(minutes=10)
 
 
-class CancellationRefused(Exception):
-    """The button press can't be carried out. `detail` is safe to show to the user."""
-
-    def __init__(self, status_code: int, detail: str):
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
-
-
 async def request_cancellation(db: AsyncSession, session_id: uuid.UUID, pnr_code: str) -> dict:
-    """Create a pending cancellation. Doesn't touch the booking. The caller commits."""
+    """Create a pending cancellation and the link to its page. The caller commits."""
     pnr_code = pnr_code.strip().upper()
     if not await is_verified(db, session_id, pnr_code):
         # The same answer whether or not the PNR exists.
         return {"success": False, "error": "Not checked in this chat yet. Call get_booking with the PNR and last name first."}
-    error = await get_cancellation_error(db, pnr_code)
+    booking = await load_booking(db, pnr_code)
+    error = get_cancellation_error(booking)
     if error:
         return {"success": False, "error": error}
 
     now = datetime.now(UTC)
-    # Only the newest buttons for a booking stay active.
+    # Only the newest request for a booking stays active.
     await db.execute(
         update(PendingCancellation)
         .where(
@@ -45,58 +38,50 @@ async def request_cancellation(db: AsyncSession, session_id: uuid.UUID, pnr_code
         .values(expires_at=now)
     )
     pending = PendingCancellation(
-        id=uuid.uuid4(), session_id=session_id, pnr_code=pnr_code, expires_at=now + CONFIRMATION_LIFETIME
+        id=uuid.uuid4(), session_id=session_id, pnr_code=pnr_code,
+        refund_amount=get_refund(booking), expires_at=now + CONFIRMATION_LIFETIME,
     )
     db.add(pending)
     await db.flush()
 
     return {
         "requires_confirmation": True,
-        "cancellation_id": str(pending.id),
         "cancellation_status": "pending",
+        "flight": flight_to_dict(booking.flight),
+        "refund_amount": float(pending.refund_amount),
         "expires_at": pending.expires_at.isoformat(),
-        "booking": await get_booking(db, pnr_code),
+        "cancel_url": f"/cancel/{pending.id}",
     }
 
 
-async def resolve_cancellation(
-    db: AsyncSession, cancellation_id: uuid.UUID, session_id: uuid.UUID, confirmed: bool
-) -> dict:
-    """Carry out the user's button press. The caller commits.
+def _current_status(pending: PendingCancellation) -> str:
+    if pending.status == "pending" and pending.expires_at <= datetime.now(UTC):
+        return "expired"
+    return pending.status
 
-    Raises CancellationRefused when the request belongs to another session, was
-    already used, has expired, or the booking can't be cancelled any more.
-    """
-    # The lock makes a second click wait here and then see the new status.
-    stmt = (
-        select(PendingCancellation)
-        .where(PendingCancellation.id == cancellation_id, PendingCancellation.session_id == session_id)
-        .with_for_update()
+
+async def get_cancellation(db: AsyncSession, cancellation_id: uuid.UUID, session_id: uuid.UUID) -> Optional[dict]:
+    """What the cancellation page shows, or None if the request isn't this session's."""
+    stmt = select(PendingCancellation).where(
+        PendingCancellation.id == cancellation_id, PendingCancellation.session_id == session_id
     )
     pending = (await db.execute(stmt)).scalar_one_or_none()
     if pending is None:
-        raise CancellationRefused(404, "Cancellation request not found")
-    if pending.status != "pending":
-        raise CancellationRefused(409, "This cancellation request was already answered")
-    if pending.expires_at <= datetime.now(UTC):
-        raise CancellationRefused(410, "This cancellation request has expired. Please ask the assistant again.")
+        return None
 
-    if not confirmed:
-        pending.status = "kept"
-        return {"status": "kept", "pnr_code": pending.pnr_code, "refund_amount": None}
-
-    result = await cancel_booking(db, pending.pnr_code)
-    if not result["success"]:
-        raise CancellationRefused(409, result["error"])
-    pending.status = "cancelled"
-    return {"status": "cancelled", "pnr_code": pending.pnr_code, "refund_amount": result["refund_amount"]}
+    booking = await load_booking(db, pending.pnr_code)
+    # Until it is cancelled, show the refund the user would get now, not the one from the chat.
+    refund = pending.refund_amount if pending.status == "cancelled" else get_refund(booking)
+    return {
+        "status": _current_status(pending),
+        "flight": flight_to_dict(booking.flight),
+        "passenger": f"{booking.passenger.first_name} {booking.passenger.last_name}",
+        "refund_amount": float(refund),
+        "expires_at": pending.expires_at.isoformat(),
+    }
 
 
 async def get_cancellation_statuses(db: AsyncSession, session_id: uuid.UUID) -> dict[str, str]:
-    """Current status of each request of the session: pending, cancelled, kept or expired."""
+    """Current status of each request of the session, by its page link."""
     stmt = select(PendingCancellation).where(PendingCancellation.session_id == session_id)
-    now = datetime.now(UTC)
-    return {
-        str(p.id): "expired" if p.status == "pending" and p.expires_at <= now else p.status
-        for p in (await db.execute(stmt)).scalars()
-    }
+    return {f"/cancel/{p.id}": _current_status(p) for p in (await db.execute(stmt)).scalars()}

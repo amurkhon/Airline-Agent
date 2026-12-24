@@ -60,12 +60,12 @@ class AccessTest(DatabaseTestCase):
 
     async def test_only_the_verified_session_can_ask_to_cancel(self):
         verified, _ = await self.look_up(LAST_NAME)
-        refused = await self.tool("cancel_booking", pnr_code=PNR)
-        self.assertNotIn("cancellation_id", refused)
+        refused = await self.tool("request_cancellation", pnr_code=PNR)
+        self.assertNotIn("cancel_url", refused)
         self.assertEqual(await self.scalar("SELECT count(*) FROM pending_cancellations"), 0)
         # The refusal must not tell whether the PNR exists.
-        self.assertEqual(refused, await self.tool("cancel_booking", pnr_code="NOSUCH"))
-        self.assertIn("cancellation_id", await self.tool("cancel_booking", verified, pnr_code=PNR))
+        self.assertEqual(refused, await self.tool("request_cancellation", pnr_code="NOSUCH"))
+        self.assertIn("cancel_url", await self.tool("request_cancellation", verified, pnr_code=PNR))
 
     # The name is always as in the passport
 

@@ -3,6 +3,12 @@
 import re
 
 _ENGLISH = re.compile(r"\b(the|is|are|my|me|i|please|show|what|cancel|booking|flights?|from|and|yes)\b", re.I)
+# Words and word starts that English and the other Latin-script languages don't have.
+_UZBEK = re.compile(
+    r"[og]['’‘ʻ`]|\b(va|bilan|uchun|kerak|iltimos|rahmat|salom|assalomu|nega|qachon|bugun|ertaga)\b"
+    r"|\b(bron(im|ni|lash)|familiya|parvoz|reys|bekor|qil(ing|ish|a)|bormi|mumkinmi|toshkent)",
+    re.I,
+)
 _NOT_LATIN = ("russian", "korean")
 
 
@@ -17,7 +23,7 @@ def pick_reply_language(declared: object, last_name: object, user_messages: list
     """Return the language the model declared, corrected if the user's letters contradict it.
 
     The model judged by the name: "Каримов" in an Uzbek chat made it Russian, "Smith"
-    in a Korean sentence made it English. Returns None if there is nothing to go by.
+    in a Korean sentence made it English, "Mueller" in an Uzbek one too. Returns None if there is nothing to go by.
     """
     # The model wrote this, and it goes into a system message: allow only a language name.
     if not isinstance(declared, str) or not re.fullmatch(r"[A-Za-z]{2,20}( [A-Za-z]{2,20})?", declared):
@@ -37,6 +43,8 @@ def pick_reply_language(declared: object, last_name: object, user_messages: list
     if re.search(r"[а-яё]", text, re.I):
         # Other languages use these letters too, so only correct the impossible ones.
         return "Russian" if declared.lower() in ("english", "korean") else declared
-    if re.search(r"[a-z]", text, re.I) and declared.lower() in _NOT_LATIN:
-        return "English" if _ENGLISH.search(text) else "Uzbek"
+    if _ENGLISH.search(text):
+        return "English" if declared.lower() in _NOT_LATIN else declared
+    if _UZBEK.search(text) or (re.search(r"[a-z]", text, re.I) and declared.lower() in _NOT_LATIN):
+        return "Uzbek"
     return declared
