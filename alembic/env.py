@@ -10,7 +10,7 @@ from app.config import settings
 from app.db.database import Base
 from app.models import (
     Airport, Booking, BookingPassenger, ChatSession, Conversation, FailedLookup, Flight, Passenger,
-    PendingCancellation, VerifiedBooking,
+    PendingCancellation, PolicyChunk, VerifiedBooking,
 )
 
 # this is the Alembic Config object, which provides

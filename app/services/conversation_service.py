@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ChatSession, Conversation
-from app.services.cancellation_service import get_cancellation_statuses
+from app.services.cancellation_service import get_cancellation_updates
 
 
 async def session_exists(db: AsyncSession, session_id: uuid.UUID) -> bool:
@@ -53,7 +53,7 @@ async def get_visible_messages(db: AsyncSession, session_id: uuid.UUID) -> Optio
 
     stmt = select(Conversation).where(Conversation.session_id == session_id).order_by(Conversation.id)
     rows = (await db.execute(stmt)).scalars().all()
-    statuses = await get_cancellation_statuses(db, session_id)
+    updates = await get_cancellation_updates(db, session_id)
 
     visible = []
     for row in rows:
@@ -64,8 +64,7 @@ async def get_visible_messages(db: AsyncSession, session_id: uuid.UUID) -> Optio
         for result in row.tool_results or []:
             data = result["data"]
             # The stored result says "pending"; the user may have decided since.
-            if data.get("cancel_url") in statuses:
-                data = {**data, "cancellation_status": statuses[data["cancel_url"]]}
+            data = {**data, **updates.get(data.get("cancel_url"), {})}
             tool_results.append({**result, "data": data})
         visible.append({
             "id": row.id,

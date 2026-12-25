@@ -4,8 +4,9 @@ from app.models.passenger import Passenger
 from app.models.booking import Booking, BookingPassenger
 from app.models.conversation import ChatSession, Conversation, PendingCancellation
 from app.models.access import FailedLookup, VerifiedBooking
+from app.models.policy import PolicyChunk
 
 __all__ = [
     "Airport", "Flight", "Passenger", "Booking", "BookingPassenger", "ChatSession", "Conversation", "PendingCancellation",
-    "FailedLookup", "VerifiedBooking",
+    "FailedLookup", "VerifiedBooking", "PolicyChunk",
 ]

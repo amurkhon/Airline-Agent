@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and the OpenAI SDK.
 
-**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, six tools, the system prompt, and the REST/chat routes are all real code. Phase 3 (server-side conversation history) is done too. Phases 2, 4 and 5 (RAG, multi-model, production hardening) have not started.
+**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Phases 4 and 5 (multi-model, production hardening) have not started.
 
 **Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat/stream`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape, the stream events or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
@@ -19,7 +19,10 @@ pip install -r requirements.txt
 cp .env.example .env   # then fill in DATABASE_URL / OPENAI_API_KEY
 
 # Database (PostgreSQL must be running — the app refuses to start without it)
+# The server needs pgvector. Homebrew's bottle doesn't support postgresql@15: build it from source with
+# PG_CONFIG=/opt/homebrew/opt/postgresql@15/bin/pg_config, and again after `brew upgrade postgresql@15`
 alembic upgrade head
+python -m app.db.index_policies   # after changing docs/policies/; safe to repeat, needs the OpenAI key
 python -m app.db.seed          # DESTRUCTIVE: deletes all rows in every table, then reseeds
 
 # Run the dev server
@@ -31,15 +34,16 @@ alembic revision --autogenerate -m "description"
 
 There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or OpenAI key:
 
-- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes`
+- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies`
 
 Database tests mock OpenAI but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search`
 
 The rest is manual:
 
 - `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens).
+- `python -m tests.measure_policy_search` — is the right policy section in the top 5? Uses the real embeddings and the indexed dev database.
 - `python -m app.services.flight_service` / `python -m app.services.booking_service` — `__main__` smoke tests against the seeded DB.
 - `python -m app.agent.agent` — runs sample conversations through the real OpenAI API.
 
@@ -75,11 +79,20 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 
 ### Tools
 
-Six tools: `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `prepare_booking`, `request_cancellation`. **Adding or changing a tool touches three places:**
+Seven tools: `search_policies`, `search_flights`, `get_flight_status`, `get_booking`, `get_passenger_bookings`, `prepare_booking`, `request_cancellation`. **Adding or changing a tool touches three places:**
 
 1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict, context: ToolContext) -> str`, returning a JSON string. `context` has what the server knows (session, IP, what the user typed); never take identity from `args`. Let exceptions propagate; `_execute_tool` handles them.
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
 3. Add the OpenAI function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
+
+### Policies (RAG)
+
+- The documents are `docs/policies/*.md`, in English and fictional. `app/db/index_policies.py` makes one chunk per `## ` section and starts it with both titles, so tables stay whole. It skips a section whose hash and embedding model didn't change and deletes removed ones. `python -m app.db.seed` doesn't touch the chunks.
+- `policy_service.py` ranks the chunks twice, by embedding (meaning) and by PostgreSQL full-text search (words, any of them), and merges the ranks (RRF). Chunks below `MIN_SIMILARITY` are dropped; run `tests.measure_policy_search` after changing the documents or the model.
+- Measured on 42 questions (2026-12-25), the vector ranking alone was better than the merged one: right section first 38 against 31 times, in the top 5 42 against 41 times. Hybrid search is kept until the evaluation (task 7) decides.
+- Changing `EMBEDDING_MODEL` needs a new run of the index script, and a migration if the vector size differs.
+- **The tool's argument is called `english_question` on purpose.** As `query`, the model left it in Uzbek or Korean and the search missed.
+- **Documents and code must say the same.** The refund table and the baggage allowance are checked by `tests/test_policies.py`; the rest (no online check-in, no seat choice, no changes, full price for children) isn't.
 
 ### Access to bookings
 
@@ -112,14 +125,14 @@ The agent prepares, the user decides. The final button is on a page of the site,
 3. `/confirm` and `/decline` call `answer_cancellation()`. It locks the request, then the booking, and refuses if the request expired (410), the booking can't be cancelled, or the refund is no longer `expected_refund` (409 with the new amount). `expected_refund` is what the page showed; it is only compared, never paid. A second press returns the first result.
 4. The outcome is stored as a `system` message starting with `[Cancellation update]`. The model sees it, the user doesn't.
 
-Asking again in the same session expires the older request for that booking. The refund comes only from `get_refund()` in `booking_service.py`.
+Asking again in the same session expires the older request for that booking. The refund comes only from `get_refund()` in `booking_service.py` (`REFUND_RULES`: by fare class and time left; 100% if the airline cancelled the flight). It can drop while the page is open, which the 409 handles, and the chat card shows the amount that was really paid.
 
 **`booking_write_service.py` is the only code that changes bookings.** Nothing under `app/agent` may import it, directly or through another service; a test checks this.
 
 ### Services and models
 
 - Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
-- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
+- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`, `PolicyChunk`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
 ## Conventions and gotchas
@@ -136,7 +149,8 @@ Asking again in the same session expires the older request for that booking. The
 - The IP limit uses the connection's address. Behind a proxy, set uvicorn's `--forwarded-allow-ips`, or all users share one limit.
 - Whoever has a `session_id` can read and continue that chat. Sessions are never deleted.
 - A chat request holds a database connection during its OpenAI calls, so the pool limits parallel chats (15 by default).
-- Cancellation refunds the full `total_price` with no fare rules.
+- The model sometimes answers a policy question without calling `search_policies` (measured: about 1 in 10 in Uzbek, Korean and Russian), and then says it doesn't know or guesses.
+- A full refund for a delay of 5 hours or more exists only in the documents ("at the airport desk"): the original departure time isn't stored.
 - Anyone can create bookings without a limit and use up the seats. Request limits come with production hardening.
 - No handling for OpenAI rate limits or timeouts beyond the generic 500. CORS is `allow_origins=["*"]` with credentials.
 
@@ -163,7 +177,7 @@ Asking again in the same session expires the older request for that booking. The
 ## Roadmap
 
 1. Tool-calling agent: flight search/status, booking lookup/cancel. **Done.**
-2. RAG over airline policies/FAQs via pgvector. Not started; pgvector isn't installed or in `requirements.txt`.
+2. RAG over airline policies via pgvector. **Done.**
 3. Persistent conversation memory, on the server in PostgreSQL. **Done.**
 4. Multi-model routing/fallback.
 5. Production hardening: observability, rate limiting, auth.

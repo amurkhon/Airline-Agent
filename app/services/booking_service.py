@@ -1,8 +1,8 @@
 """Business logic for looking up bookings. Changing them is in booking_write_service.py."""
 
 import uuid
-from datetime import UTC, datetime
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -93,9 +93,23 @@ def get_cancellation_error(booking: Optional[Booking]) -> Optional[str]:
     return None
 
 
-def get_refund(booking: Booking) -> Decimal:
-    """What the passenger gets back for cancelling now. The full price until there are fare rules."""
-    return booking.total_price or Decimal(0)
+# (time left before departure, percent refunded per fare class), the longest time first.
+# The passenger reads the same table in docs/policies/refunds-and-changes.md: change both together.
+REFUND_RULES = (
+    (timedelta(hours=72), {"economy": 100, "business": 100}),
+    (timedelta(hours=24), {"economy": 50, "business": 80}),
+    (timedelta(0), {"economy": 0, "business": 50}),
+)
+
+
+def get_refund(booking: Booking, now: Optional[datetime] = None) -> Decimal:
+    """What the passenger gets back for cancelling now. The only place with refund rules."""
+    price = booking.total_price or Decimal(0)
+    if booking.flight.status == "cancelled":  # by the airline
+        return price
+    time_left = booking.flight.departure_time - (now or datetime.now(UTC))
+    percent = next((rule[booking.fare_class] for at_least, rule in REFUND_RULES if time_left >= at_least), 0)
+    return (price * percent / 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
 def _booking_summary(booking: Booking) -> dict:

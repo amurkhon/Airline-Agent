@@ -194,6 +194,17 @@ class CancellationTest(DatabaseTestCase):
         self.assertEqual((await self.press("confirm", *ids, refund=300)).json()["refund_amount"], 300)
         self.assertEqual(await self.booking_status(), "cancelled")
 
+    async def test_refund_drops_when_the_flight_gets_close(self):
+        session_id, request_id = await self.ask()
+        await self.execute(update(Flight).values(departure_time=datetime.now(UTC) + timedelta(hours=71)))
+        refused = await self.press("confirm", session_id, request_id)
+        self.assertEqual((refused.status_code, refused.json()["refund_amount"]), (409, REFUND / 2))
+        paid = await self.press("confirm", session_id, request_id, refund=REFUND / 2)
+        self.assertEqual((paid.status_code, paid.json()["refund_amount"]), (200, REFUND / 2))
+        # The card in the chat shows what was paid, not the amount from when the user asked.
+        chat = (await self.http.get("/api/chat/messages", headers={"X-Session-ID": session_id})).json()
+        self.assertEqual(chat["messages"][1]["tool_results"][1]["data"]["refund_amount"], REFUND / 2)
+
     async def test_refund_sent_by_the_browser_is_never_paid(self):
         ids = await self.ask()
         self.assertEqual((await self.press("confirm", *ids, refund=9999)).status_code, 409)

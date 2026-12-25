@@ -81,7 +81,10 @@ async def get_cancellation(db: AsyncSession, cancellation_id: uuid.UUID, session
     }
 
 
-async def get_cancellation_statuses(db: AsyncSession, session_id: uuid.UUID) -> dict[str, str]:
-    """Current status of each request of the session, by its page link."""
+async def get_cancellation_updates(db: AsyncSession, session_id: uuid.UUID) -> dict[str, dict]:
+    """What may have changed since the chat showed a request of the session, by its page link."""
     stmt = select(PendingCancellation).where(PendingCancellation.session_id == session_id)
-    return {f"/cancel/{p.id}": _current_status(p) for p in (await db.execute(stmt)).scalars()}
+    return {
+        f"/cancel/{p.id}": {"cancellation_status": _current_status(p), "refund_amount": float(p.refund_amount)}
+        for p in (await db.execute(stmt)).scalars()
+    }

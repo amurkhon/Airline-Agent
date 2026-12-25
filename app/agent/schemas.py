@@ -168,6 +168,33 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_policies",
+            "description": (
+                "Search QanotSharq's policy documents: baggage, allowed and forbidden items, refunds and changes, "
+                "correcting a name, check-in, documents, "
+                "seats, delays and compensation, children, pets, special assistance and medicine. Use for "
+                "every question about a rule, limit, fee or service."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    # The name matters: as "query", the model often left it in Uzbek or Korean.
+                    "english_question": {
+                        "type": "string",
+                        "description": (
+                            "The user's question TRANSLATED INTO ENGLISH, as one full sentence, with what "
+                            "earlier messages make clear. E.g. for 'Mushugim uchun narxi qancha?' write "
+                            "'What is the fee for taking a cat on the plane?'"
+                        ),
+                    },
+                },
+                "required": ["english_question"],
+            },
+        },
+    },
 ]
 
 # Every tool also asks for the reply language, see _language_reminder in agent.py.
