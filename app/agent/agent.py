@@ -1,6 +1,9 @@
 import json
 import logging
+import time
 import uuid
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 
 from openai import AsyncOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,7 +91,7 @@ def _shorten_for_model(tool_name: str, data: dict) -> dict:
     return {**data, "flights": short_flights}
 
 
-def _language_reminder(tool_calls, user_messages: list[str]) -> list[dict]:
+def _language_reminder(tool_calls: list[dict], user_messages: list[str]) -> list[dict]:
     """Name the reply language after a tool result.
 
     Tool results are in English, and the model often went on in English when the user
@@ -97,7 +100,7 @@ def _language_reminder(tool_calls, user_messages: list[str]) -> list[dict]:
     Sent to OpenAI but never stored.
     """
     try:
-        args = json.loads(tool_calls[0].function.arguments)
+        args = json.loads(tool_calls[0]["function"]["arguments"])
     except json.JSONDecodeError:
         return []
     language = pick_reply_language(args.get("reply_language"), args.get("last_name"), user_messages)
@@ -114,13 +117,35 @@ def _log_usage(usage) -> None:
     )
 
 
-async def run_agent(
+def _add_tool_call_pieces(tool_calls: list[dict], pieces) -> None:
+    """Add one chunk's pieces to the tool calls collected so far.
+
+    The first piece of a call has its ID and name, the next ones only more of the
+    arguments. `index` says which call a piece belongs to.
+    """
+    for piece in pieces or []:
+        while len(tool_calls) <= piece.index:
+            tool_calls.append({"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        call = tool_calls[piece.index]
+        call["id"] = piece.id or call["id"]
+        if piece.function:
+            call["function"]["name"] += piece.function.name or ""
+            call["function"]["arguments"] += piece.function.arguments or ""
+
+
+async def stream_agent(
     db: AsyncSession, user_message: str, history: list[dict] | None = None,
     session_id: uuid.UUID | None = None, client_ip: str = "unknown",
-) -> dict:
+) -> AsyncGenerator[dict, None]:
     """
-    Main agent function. Takes a user message and the stored history,
-    runs the OpenAI agent loop, returns the assistant's response.
+    The agent loop. Yields events while it works:
+
+        {"type": "token", "text": "..."}                   a piece of the reply
+        {"type": "tool_start", "tool": "search_flights"}   text sent before it isn't part of the reply
+        {"type": "tool_result", "tool": "...", "data": {...}}
+        {"type": "done", ...}                              always last, with the result of run_agent
+
+    Closing the generator closes the OpenAI request. An OpenAI error is raised.
 
     Args:
         db: Database session for tool execution
@@ -128,15 +153,8 @@ async def run_agent(
         history: Stored messages of the session in OpenAI format. None starts a new conversation.
         session_id: The chat session. Bookings are only shown and cancelled within one.
         client_ip: Used to limit guessing of PNRs and last names.
-
-    Returns:
-        {
-            "response": "The assistant's text response",
-            "new_messages": [...messages of this turn, to be stored...],
-            "tool_calls_made": ["search_flights", "get_booking"],  # tools used in this turn
-            "tool_results": [{"tool": "search_flights", "data": {...}}, ...]  # raw tool output
-        }
     """
+    started = time.perf_counter()
 
     # Build the messages array. System prompt is injected fresh every call so
     # current_datetime stays accurate; it is never persisted in the stored history.
@@ -159,89 +177,103 @@ async def run_agent(
 
     # Agent loop — keeps running until we get a text response (no more tool calls)
     for _round_num in range(MAX_TOOL_ROUNDS):
+        text = ""
+        tool_calls = []
+        finish_reason = None
+        first_token_at = None
 
-        response = await client.chat.completions.create(
+        stream = await client.chat.completions.create(
             model=MODEL,
             messages=messages + reminder,
             tools=TOOLS,
             tool_choice="auto",
+            stream=True,
+            stream_options={"include_usage": True},
         )
-        _log_usage(response.usage)
+        async with stream:  # closes the request on an error or when the user leaves
+            async for chunk in stream:
+                if chunk.usage:  # in the last chunk, which has no choices
+                    _log_usage(chunk.usage)
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                finish_reason = choice.finish_reason or finish_reason
+                _add_tool_call_pieces(tool_calls, choice.delta.tool_calls)
+                if choice.delta.content:
+                    first_token_at = first_token_at or time.perf_counter()
+                    text += choice.delta.content
+                    yield {"type": "token", "text": choice.delta.content}
 
-        assistant_message = response.choices[0].message
+        # A cut connection can look like a normal end: don't store half a reply.
+        if finish_reason is None or not (text or tool_calls):
+            raise RuntimeError(f"Incomplete OpenAI reply, finish_reason={finish_reason}")
 
-        if assistant_message.tool_calls:
-            messages.append({
-                "role": "assistant",
-                "content": assistant_message.content,  # might be None
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in assistant_message.tool_calls
-                ],
-            })
+        if not tool_calls:
+            logger.info(
+                "Agent reply: first_token=%.2fs total=%.2fs",
+                first_token_at - started, time.perf_counter() - started,
+            )
+            break
 
-            for tool_call in assistant_message.tool_calls:
-                tool_name = tool_call.function.name
-                # Unique names only: the model may call the same tool many times
-                # in one turn (e.g. search_flights once per date), and the UI
-                # renders one chip per entry. tool_results keeps every call.
-                if tool_name not in tools_used:
-                    tools_used.append(tool_name)
+        messages.append({"role": "assistant", "content": text or None, "tool_calls": tool_calls})
 
-                result = await _execute_tool(db, tool_name, tool_call.function.arguments, context)
+        for tool_call in tool_calls:
+            tool_name = tool_call["function"]["name"]
+            # Unique names only: the model may call the same tool many times
+            # in one turn (e.g. search_flights once per date), and the UI
+            # renders one chip per entry. tool_results keeps every call.
+            if tool_name not in tools_used:
+                tools_used.append(tool_name)
 
-                try:
-                    parsed_result = json.loads(result)
-                    tool_results_data.append({
-                        "tool": tool_name,
-                        "data": parsed_result,
-                    })
-                    result = json.dumps(_shorten_for_model(tool_name, parsed_result))
-                except json.JSONDecodeError:
-                    pass
+            yield {"type": "tool_start", "tool": tool_name}
+            result = await _execute_tool(db, tool_name, tool_call["function"]["arguments"], context)
 
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": result,
-                })
-
-            reminder = _language_reminder(assistant_message.tool_calls, context.user_messages)
-
-            # Continue the loop — OpenAI will process the tool results
-            continue
-
-        else:
-            final_response = assistant_message.content
+            try:
+                parsed_result = json.loads(result)
+                tool_results_data.append({"tool": tool_name, "data": parsed_result})
+                yield {"type": "tool_result", "tool": tool_name, "data": parsed_result}
+                result = json.dumps(_shorten_for_model(tool_name, parsed_result))
+            except json.JSONDecodeError:
+                pass
 
             messages.append({
-                "role": "assistant",
-                "content": final_response,
+                "role": "tool",
+                "tool_call_id": tool_call["id"],
+                "content": result,
             })
 
-            return {
-                "response": final_response,
-                "new_messages": messages[turn_start:],
-                "tool_calls_made": tools_used,
-                "tool_results": tool_results_data,
-            }
+        reminder = _language_reminder(tool_calls, context.user_messages)
+        # Continue the loop — OpenAI will process the tool results
+    else:
+        # Safety: MAX_TOOL_ROUNDS reached without a text response
+        text = "I apologize, but I'm having difficulty processing your request. Could you please try rephrasing it?"
+        yield {"type": "token", "text": text}
 
-    # Safety: if we hit MAX_TOOL_ROUNDS, return what we have
-    apology = "I apologize, but I'm having difficulty processing your request. Could you please try rephrasing it?"
-    messages.append({"role": "assistant", "content": apology})
-    return {
-        "response": apology,
+    messages.append({"role": "assistant", "content": text})
+    yield {
+        "type": "done",
+        "response": text,
         "new_messages": messages[turn_start:],
         "tool_calls_made": tools_used,
         "tool_results": tool_results_data,
     }
+
+
+async def run_agent(db: AsyncSession, user_message: str, **kwargs) -> dict:
+    """Run stream_agent to the end and return only its result.
+
+    Returns:
+        {
+            "response": "The assistant's text response",
+            "new_messages": [...messages of this turn, to be stored...],
+            "tool_calls_made": ["search_flights", "get_booking"],  # tools used in this turn
+            "tool_results": [{"tool": "search_flights", "data": {...}}, ...]  # raw tool output
+        }
+    """
+    async with aclosing(stream_agent(db, user_message, **kwargs)) as events:
+        async for event in events:
+            pass
+    return {key: value for key, value in event.items() if key != "type"}
 
 
 async def quick_chat(db: AsyncSession, message: str) -> str:

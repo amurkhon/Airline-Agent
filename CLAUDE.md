@@ -8,7 +8,7 @@ QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq 
 
 **Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, six tools, the system prompt, and the REST/chat routes are all real code. Phase 3 (server-side conversation history) is done too. Phases 2, 4 and 5 (RAG, multi-model, production hardening) have not started.
 
-**Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
+**Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat/stream`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape, the stream events or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
 ## Commands
 
@@ -35,7 +35,7 @@ There is no lint, format, or pytest setup. Unit tests use `unittest` and need no
 
 Database tests mock OpenAI but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream`
 
 The rest is manual:
 
@@ -49,7 +49,7 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 
 ### Data flow
 
-`POST /api/chat` → load the session's history from PostgreSQL → `run_agent()` in `app/agent/agent.py` → OpenAI chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
+`POST /api/chat` or `/api/chat/stream` → `_run_turn()` loads the session's history from PostgreSQL → `stream_agent()` in `app/agent/agent.py` → streamed OpenAI chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
 
 ### Agent (`app/agent/`)
 
@@ -58,10 +58,20 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 - OpenAI gets about the last `MAX_HISTORY_MESSAGES = 20` messages, always starting at a `user` message so a `tool` message is never orphaned from its `assistant` `tool_calls` message (OpenAI rejects that). A last turn longer than that is sent whole.
 - The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: OpenAI caches a prompt only up to the first difference.
 - Model is hardcoded: `MODEL = "gpt-4o-mini"`.
-- `run_agent` returns `response`, `new_messages` (this turn, to be stored), `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
+- **There is one agent loop**, the async generator `stream_agent`. It yields `token`, `tool_start`, `tool_result` and `done` events; `run_agent` reads it to the end and returns `response`, `new_messages` (this turn, to be stored), `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
 - **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url` or `booking_url`.
-- Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`.
+- Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`. Every reply logs the time to its first token and the total time.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
+
+### Streaming
+
+- `POST /api/chat/stream` sends the events as server-sent events. `done` holds a `ChatResponse` and is sent only after the commit. The status is already 200 when something fails, so the failure is an `error` event with a generic message.
+- The stream opens its own `async_session()`: FastAPI closes a session from `Depends(get_db)` before a `StreamingResponse` starts.
+- When the user leaves, `_ClosingStream` closes the generator, which closes the OpenAI request. Nothing is stored. Wrap every generator that holds a resource in `aclosing()`.
+- A stream that ends without a `finish_reason` was cut and counts as an error.
+- Text before a `tool_start` isn't part of the reply; the UI drops it.
+- The UI shows links to the booking and cancellation pages only after `done`: before it the cancellation request isn't committed.
+- "Try again" first reloads the history, because the connection may have broken after the commit.
 
 ### Tools
 
@@ -136,6 +146,7 @@ Asking again in the same session expires the older request for that booking. The
 |--------|--------------------------------------|-----------------------------------------------------|
 | GET    | `/`                                  | Health check                                        |
 | POST   | `/api/chat`                          | Converse with the AI assistant                      |
+| POST   | `/api/chat/stream`                   | The same turn as server-sent events                 |
 | GET    | `/api/chat/messages`                 | Visible messages of a session (`X-Session-ID` header) |
 | GET    | `/api/chat/cancellations/{id}`       | Data for the cancellation page (`X-Session-ID` header) |
 | POST   | `/api/chat/cancellations/{id}/confirm` | Cancel the booking (`X-Session-ID` header)        |

@@ -15,18 +15,13 @@ os.environ["OPENAI_API_KEY"] = "test"
 from app.agent import agent  # noqa: E402
 from app.agent.language import pick_reply_language  # noqa: E402
 from app.agent.schemas import TOOLS  # noqa: E402
-
-
-def reply(content=None, tool_calls=None) -> SimpleNamespace:
-    message = SimpleNamespace(content=content, tool_calls=tool_calls)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
+from tests.fake_openai import calls_raw, says  # noqa: E402
 
 
 class ReplyLanguageTest(unittest.IsolatedAsyncioTestCase):
     async def run_turn(self, raw_arguments: str) -> tuple[list, dict, AsyncMock]:
         """One tool call, then text. Returns the last OpenAI request, the result and the handler."""
-        call = SimpleNamespace(id="x", function=SimpleNamespace(name="get_booking", arguments=raw_arguments))
-        create = AsyncMock(side_effect=[reply(tool_calls=[call]), reply("Mana")])
+        create = AsyncMock(side_effect=[calls_raw("get_booking", raw_arguments), says("Mana")])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         handler = AsyncMock(return_value="{}")
         with patch.object(agent, "client", client), patch.dict(agent.TOOL_HANDLERS, get_booking=handler):

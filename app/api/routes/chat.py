@@ -1,17 +1,21 @@
 """Chat routes: talk to the AI agent, reload a session, answer a cancellation request."""
 
+import json
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.agent import run_agent
+from app.agent.agent import stream_agent
 from app.api.dependencies import get_db
+from app.db.database import async_session
 from app.services.booking_write_service import Refused, answer_cancellation
 from app.services.cancellation_service import get_cancellation
 from app.services.conversation_service import (
@@ -21,6 +25,8 @@ from app.services.conversation_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+UNAVAILABLE = "The assistant is temporarily unavailable. Please try again."
 
 
 class ChatRequest(BaseModel):
@@ -65,39 +71,89 @@ class Cancellation(BaseModel):
 SessionHeader = Header(..., alias="X-Session-ID")
 
 
+async def _run_turn(db: AsyncSession, request: ChatRequest, http_request: Request) -> AsyncGenerator[dict, None]:
+    """One chat turn, for both endpoints. Yields the agent's events; `done` holds a ChatResponse.
+
+    The history lives on the server. The whole turn is committed at the end, just
+    before `done`, so a failed or abandoned turn stores nothing.
+    """
+    session_id = await get_or_create_session(db, request.session_id)
+    events = stream_agent(
+        db=db,
+        user_message=request.message,
+        history=await load_history(db, session_id),
+        session_id=session_id,
+        # Not X-Forwarded-For, which anyone can forge. Behind a proxy, set uvicorn's --forwarded-allow-ips.
+        client_ip=http_request.client.host if http_request.client else "unknown",
+    )
+    async with aclosing(events):
+        async for event in events:
+            if event["type"] != "done":
+                yield event
+                continue
+            await add_messages(db, session_id, event["new_messages"], event["tool_results"])
+            await db.commit()
+            yield {
+                "type": "done",
+                "response": event["response"],
+                "session_id": str(session_id),
+                "tool_calls_made": event["tool_calls_made"],
+                "tool_results": event["tool_results"],
+            }
+
+
 @router.post("", response_model=ChatResponse)
 async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = Depends(get_db)):
-    """Main chat endpoint. Sends the user message to the QanotSharq AI agent.
-
-    The history lives on the server. The whole turn is committed at the end, so
-    a failed request stores nothing.
-    """
+    """Main chat endpoint. Sends the user message to the QanotSharq AI agent."""
     try:
-        session_id = await get_or_create_session(db, request.session_id)
-        result = await run_agent(
-            db=db,
-            user_message=request.message,
-            history=await load_history(db, session_id),
-            session_id=session_id,
-            # Not X-Forwarded-For, which anyone can forge. Behind a proxy, set uvicorn's --forwarded-allow-ips.
-            client_ip=http_request.client.host if http_request.client else "unknown",
-        )
-        await add_messages(db, session_id, result["new_messages"], result["tool_results"])
-        await db.commit()
+        async with aclosing(_run_turn(db, request, http_request)) as events:
+            async for event in events:
+                pass
     except Exception as e:
         # Log the full error server-side; never echo internal details (DB/OpenAI
         # error text, hostnames, keys in URLs) back to the client.
         logger.exception("Chat request failed")
-        raise HTTPException(
-            status_code=500,
-            detail="The assistant is temporarily unavailable. Please try again.",
-        ) from e
+        raise HTTPException(status_code=500, detail=UNAVAILABLE) from e
+    return event
 
-    return ChatResponse(
-        response=result["response"],
-        session_id=session_id,
-        tool_calls_made=result["tool_calls_made"],
-        tool_results=result["tool_results"],
+
+def _sse(event: dict) -> str:
+    """One server-sent event. json.dumps escapes line breaks, so the data is always one line."""
+    data = {key: value for key, value in event.items() if key != "type"}
+    return f"event: {event['type']}\ndata: {json.dumps(data)}\n\n"
+
+
+async def _stream_turn(request: ChatRequest, http_request: Request) -> AsyncGenerator[str, None]:
+    try:
+        # Its own session: FastAPI closes the one from Depends(get_db) before a stream starts.
+        async with async_session() as db, aclosing(_run_turn(db, request, http_request)) as events:
+            async for event in events:
+                yield _sse(event)
+    except Exception:
+        # The 200 status is already sent, so the error has to be an event.
+        logger.exception("Chat stream failed")
+        yield _sse({"type": "error", "detail": UNAVAILABLE})
+
+
+class _ClosingStream(StreamingResponse):
+    """Closes the generator at once when the user leaves, which stops the OpenAI request."""
+
+    async def stream_response(self, send) -> None:
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
+
+
+@router.post("/stream", response_class=StreamingResponse)
+async def chat_stream(request: ChatRequest, http_request: Request):
+    """The same turn as POST /api/chat, sent as server-sent events while it runs.
+
+    Events: `token`, `tool_start`, `tool_result`, then `done` (a ChatResponse) or `error`.
+    """
+    return _ClosingStream(
+        _stream_turn(request, http_request),
+        media_type="text/event-stream",
+        # Without these a proxy may collect the whole reply first. X-Accel-Buffering is for Nginx.
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

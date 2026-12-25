@@ -18,6 +18,7 @@ os.environ["OPENAI_API_KEY"] = "test"
 
 from app.agent import agent  # noqa: E402
 from app.agent.prompts import get_system_prompt  # noqa: E402
+from tests.fake_openai import calls, says  # noqa: E402
 
 SHORT_FIELDS = {
     "flight_number", "departure_time", "arrival_time", "economy_price", "business_price", "status",
@@ -51,16 +52,6 @@ def make_flights(count: int) -> list[dict]:
     ]
 
 
-def completion(content=None, tool_calls=None, usage=None) -> SimpleNamespace:
-    message = SimpleNamespace(content=content, tool_calls=tool_calls)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
-
-
-def search_call() -> SimpleNamespace:
-    arguments = json.dumps({"origin": "TAS", "destination": "ICN", "date": "2027-01-01"})
-    return SimpleNamespace(id="call-1", function=SimpleNamespace(name="search_flights", arguments=arguments))
-
-
 class SystemPromptTest(unittest.TestCase):
     def test_text_before_current_context_never_changes(self):
         first, second = prompt_at(2026, 12, 22, 14, 30, 5), prompt_at(2027, 3, 1, 9, 0, 0)
@@ -80,7 +71,9 @@ class SystemPromptTest(unittest.TestCase):
 class SearchResultTest(unittest.IsolatedAsyncioTestCase):
     async def search(self, count: int) -> tuple[dict, dict]:
         """Run one search turn; return what the model got and what the UI got."""
-        create = AsyncMock(side_effect=[completion(tool_calls=[search_call()]), completion("Done")])
+        create = AsyncMock(side_effect=[
+            calls("search_flights", origin="TAS", destination="ICN", date="2027-01-01"), says("Done"),
+        ])
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with (
             patch.object(agent, "client", client),
@@ -116,7 +109,7 @@ class SearchResultTest(unittest.IsolatedAsyncioTestCase):
 
 class UsageLogTest(unittest.IsolatedAsyncioTestCase):
     async def log_for(self, usage) -> str:
-        create = AsyncMock(return_value=completion("Hi", usage=usage))
+        create = AsyncMock(return_value=says("Hi", usage=usage))
         client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
         with patch.object(agent, "client", client), self.assertLogs(agent.logger, "INFO") as logs:
             await agent.run_agent(MagicMock(), "Hello")

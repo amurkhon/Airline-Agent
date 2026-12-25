@@ -1,6 +1,5 @@
 """Shared setup: a migrated, empty database with one booking, and a scripted OpenAI client."""
 import copy
-import json
 import subprocess
 import sys
 import unittest
@@ -15,24 +14,11 @@ from app.agent import agent
 from app.db.database import async_session, engine, short_engine
 from app.main import app
 from app.models import Airport, Booking, Flight, Passenger
+from tests.fake_openai import calls, says  # noqa: F401 — the tests import them from here
 
 PNR = "QSTEST"
 LAST_NAME = "Valiyev"
 _migrated = False
-
-
-def says(content: str) -> SimpleNamespace:
-    """An OpenAI reply with text."""
-    message = SimpleNamespace(content=content, tool_calls=None)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
-
-
-def calls(name: str, count: int = 1, **arguments) -> SimpleNamespace:
-    """An OpenAI reply that calls one tool, `count` times."""
-    function = SimpleNamespace(name=name, arguments=json.dumps(arguments))
-    tool_calls = [SimpleNamespace(id=f"call-{name}-{i}", function=function) for i in range(count)]
-    message = SimpleNamespace(content=None, tool_calls=tool_calls)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=None)
 
 
 class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
