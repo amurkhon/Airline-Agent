@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
+import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from openai import RateLimitError
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.agent import stream_agent
+from app.agent.usage import TurnUsage
+from app.api.client_ip import get_client_ip
 from app.api.dependencies import get_db
 from app.db.database import async_session
 from app.services.booking_write_service import Refused, answer_cancellation
@@ -22,6 +25,7 @@ from app.services.cancellation_service import get_cancellation
 from app.services.conversation_service import (
     add_messages, get_or_create_session, get_visible_messages, load_history,
 )
+from app.services.limit_service import save_tokens, start_chat_request
 
 logger = logging.getLogger(__name__)
 
@@ -73,42 +77,59 @@ class Cancellation(BaseModel):
 SessionHeader = Header(..., alias="X-Session-ID")
 
 
-async def _run_turn(db: AsyncSession, request: ChatRequest, http_request: Request) -> AsyncGenerator[dict, None]:
+async def _run_turn(
+    db: AsyncSession, request: ChatRequest, http_request: Request, request_id: int
+) -> AsyncGenerator[dict, None]:
     """One chat turn, for both endpoints. Yields the agent's events; `done` holds a ChatResponse.
 
     The history lives on the server. The whole turn is committed at the end, just
-    before `done`, so a failed or abandoned turn stores nothing.
+    before `done`, so a failed or abandoned turn stores nothing but its tokens.
     """
-    session_id = await get_or_create_session(db, request.session_id)
-    events = stream_agent(
-        db=db,
-        user_message=request.message,
-        history=await load_history(db, session_id),
-        session_id=session_id,
-        # Not X-Forwarded-For, which anyone can forge. Behind a proxy, set uvicorn's --forwarded-allow-ips.
-        client_ip=http_request.client.host if http_request.client else "unknown",
-    )
-    async with aclosing(events):
-        async for event in events:
-            if event["type"] != "done":
-                yield event
-                continue
-            await add_messages(db, session_id, event["new_messages"], event["tool_results"])
-            await db.commit()
-            yield {
-                "type": "done",
-                "response": event["response"],
-                "session_id": str(session_id),
-                "tool_calls_made": event["tool_calls_made"],
-                "tool_results": event["tool_results"],
-            }
+    usage = TurnUsage()
+    session_id = request.session_id
+    try:
+        session_id = await get_or_create_session(db, request.session_id)
+        events = stream_agent(
+            db=db,
+            user_message=request.message,
+            history=await load_history(db, session_id),
+            session_id=session_id,
+            client_ip=get_client_ip(http_request),
+            turn_usage=usage,
+        )
+        async with aclosing(events):
+            async for event in events:
+                if event["type"] != "done":
+                    yield event
+                    continue
+                await add_messages(db, session_id, event["new_messages"], event["tool_results"])
+                await db.commit()
+                yield {
+                    "type": "done",
+                    "response": event["response"],
+                    "session_id": str(session_id),
+                    "tool_calls_made": event["tool_calls_made"],
+                    "tool_results": event["tool_results"],
+                }
+    except Exception as e:
+        http_request.state.log["error"] = type(e).__name__  # the status of a stream is 200 even then
+        raise
+    finally:
+        http_request.state.log.update(usage.log_fields())
+        try:
+            # Shielded: when the user leaves, everything else that waits here is cancelled.
+            with anyio.move_on_after(5, shield=True):
+                await save_tokens(request_id, session_id, usage.input_tokens, usage.output_tokens)
+        except Exception:
+            logger.exception("Saving the tokens failed")  # the turn itself is fine
 
 
 @router.post("", response_model=ChatResponse)
 async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = Depends(get_db)):
     """Main chat endpoint. Sends the user message to the QanotSharq AI agent."""
+    request_id = await start_chat_request(get_client_ip(http_request), request.session_id)
     try:
-        async with aclosing(_run_turn(db, request, http_request)) as events:
+        async with aclosing(_run_turn(db, request, http_request, request_id)) as events:
             async for event in events:
                 pass
     except RateLimitError as e:
@@ -128,10 +149,10 @@ def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(data)}\n\n"
 
 
-async def _stream_turn(request: ChatRequest, http_request: Request) -> AsyncGenerator[str, None]:
+async def _stream_turn(request: ChatRequest, http_request: Request, request_id: int) -> AsyncGenerator[str, None]:
     try:
         # Its own session: FastAPI closes the one from Depends(get_db) before a stream starts.
-        async with async_session() as db, aclosing(_run_turn(db, request, http_request)) as events:
+        async with async_session() as db, aclosing(_run_turn(db, request, http_request, request_id)) as events:
             async for event in events:
                 yield _sse(event)
     except RateLimitError as e:
@@ -157,8 +178,10 @@ async def chat_stream(request: ChatRequest, http_request: Request):
 
     Events: `token`, `tool_start`, `tool_result`, then `done` (a ChatResponse) or `error`.
     """
+    # Before the stream, while the status can still be 429.
+    request_id = await start_chat_request(get_client_ip(http_request), request.session_id)
     return _ClosingStream(
-        _stream_turn(request, http_request),
+        _stream_turn(request, http_request, request_id),
         media_type="text/event-stream",
         # Without these a proxy may collect the whole reply first. X-Accel-Buffering is for Nginx.
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},

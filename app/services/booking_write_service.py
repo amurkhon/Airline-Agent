@@ -23,6 +23,7 @@ from app.services.booking_service import (
 )
 from app.services.conversation_service import add_messages, session_exists
 from app.services.flight_service import find_flight
+from app.services.limit_service import count_booking
 
 
 class Refused(Exception):
@@ -53,11 +54,13 @@ async def _new_pnr(db: AsyncSession) -> str:
 async def create_booking(
     db: AsyncSession, *, idempotency_key: uuid.UUID, flight_number: str, day: date, fare_class: str,
     names: list[tuple[str, str]], expected_total: Decimal, session_id: Optional[uuid.UUID],
+    client_ip: str,
 ) -> dict:
     """Carry out "Confirm booking". The caller commits.
 
     `expected_total` is what the page showed. It is only compared, never charged.
-    A repeated request with the same key returns the first booking.
+    A repeated request with the same key returns the first booking. Raises LimitReached
+    after too many new bookings from one address.
     """
     # The lock makes a second click, or another buyer of the last seat, wait here.
     flight = await find_flight(db, flight_number, day, lock=True)
@@ -72,6 +75,7 @@ async def create_booking(
         if total != expected_total:
             raise Refused(409, "The price has changed. Please check the new total.", total_price=float(total))
 
+        await count_booking(db, client_ip)
         _take_seats(flight, fare_class, len(names))
         # Always new rows. Joining an existing passenger by name would open their other bookings.
         passengers = [Passenger(first_name=first, last_name=last) for first, last in names]

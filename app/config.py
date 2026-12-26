@@ -18,5 +18,18 @@ class Settings(BaseSettings):
     APP_NAME: str = "QanotSharq AI Assistant"
     DEBUG: bool = False
 
+    # The addresses of the frontend, as JSON. A browser lets no other site read the answers.
+    ALLOWED_ORIGINS: list[str] = ["http://localhost:3000"]
+    # How many proxies stand between the internet and the app. See app/api/client_ip.py.
+    TRUSTED_PROXIES: int = 0
+
+    # Per hour
+    CHAT_LIMIT_PER_SESSION: int = 20
+    CHAT_LIMIT_PER_IP: int = 40  # people in one office or mobile network share an address
+    BOOKING_LIMIT_PER_IP: int = 5
+    # Input and output of all users in 24 hours. A message needs about 10,000, so this is about
+    # 100 messages and 0.3 USD a day.
+    DAILY_TOKEN_LIMIT: int = 1_000_000
+
 
 settings = Settings()

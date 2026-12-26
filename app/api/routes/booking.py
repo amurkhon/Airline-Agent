@@ -9,11 +9,12 @@ from decimal import Decimal
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.client_ip import get_client_ip
 from app.api.dependencies import get_db
 from app.services.booking_offer_service import MAX_PASSENGERS, find_bookable_flights
 from app.services.booking_write_service import Refused, create_booking
@@ -77,6 +78,7 @@ async def flights(
 @router.post("", response_model=BookingResult, status_code=201)
 async def book(
     booking: NewBooking,
+    http_request: Request,
     session_id: Optional[UUID] = Header(None, alias="X-Session-ID"),
     db: AsyncSession = Depends(get_db),
 ):
@@ -91,6 +93,7 @@ async def book(
             names=[(p.first_name, p.last_name) for p in booking.passengers],
             expected_total=booking.expected_total,
             session_id=session_id,
+            client_ip=get_client_ip(http_request),
         )
     except Refused as e:
         return JSONResponse(status_code=e.status_code, content={"detail": e.detail, **e.extra})

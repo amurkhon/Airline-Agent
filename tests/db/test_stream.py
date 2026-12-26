@@ -15,21 +15,11 @@ from sqlalchemy import func, select
 from app.agent import agent
 from app.api.routes.chat import BUSY
 from app.db.database import async_session, engine
-from app.main import app
 from app.models import ChatSession, Conversation, PendingCancellation
-from tests.db.base import LAST_NAME, PNR, DatabaseTestCase, calls, says
+from tests.db.base import LAST_NAME, PNR, DatabaseTestCase, HangingStream, calls, says
 from tests.fake_openai import FakeStream, chunk, piece
 
 LOOKUP = {"pnr_code": PNR, "last_name": LAST_NAME}
-
-
-class HangingStream(FakeStream):
-    """Sends its chunks, then never anything else."""
-
-    async def __aiter__(self):
-        async for item in super().__aiter__():
-            yield item
-        await asyncio.Event().wait()
 
 
 def parse(body: str) -> list[tuple[str, dict]]:
@@ -150,33 +140,6 @@ class StreamTest(DatabaseTestCase):
         self.assertEqual(events[-1][0], "error")
         self.assertNotIn("done", [name for name, _ in events])
         await self.assert_nothing_stored()
-
-    async def leave_after(self, text: str, reply: FakeStream, blocked_send: bool = False):
-        """Call the app like a server does, and disconnect once `text` was sent."""
-        self.replies = [reply]
-        left = asyncio.Event()
-        body = [{"type": "http.request", "body": json.dumps({"message": "Hi"}).encode(), "more_body": False}]
-
-        async def receive():
-            if body:
-                return body.pop()
-            await left.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            if text.encode() in message.get("body", b""):
-                left.set()
-                if blocked_send:  # a client that doesn't read
-                    await asyncio.Event().wait()
-
-        scope = {
-            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
-            "method": "POST", "scheme": "http", "path": "/api/chat/stream", "raw_path": b"/api/chat/stream",
-            "query_string": b"", "root_path": "", "headers": [(b"content-type", b"application/json")],
-            "client": ("10.0.0.1", 1), "server": ("test", 80),
-        }
-        await asyncio.wait_for(app(scope, receive, send), 5)
-        self.assertTrue(left.is_set())
 
     async def test_leaving_stops_openai_and_stores_nothing(self):
         for blocked_send in (False, True):

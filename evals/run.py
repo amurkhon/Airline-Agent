@@ -26,15 +26,13 @@ from evals.checks import find_regressions, score
 
 from app.agent import agent
 from app.agent.prompts import SYSTEM_PROMPT_TEMPLATE
+from app.agent.usage import get_cost
 from app.db.database import async_session, engine, short_engine
 from app.services.conversation_service import add_messages, get_or_create_session, load_history
 
 HERE = Path(__file__).parent
 BASELINE = HERE / "baseline.json"
 SCORES = ("tools", "search", "facts", "language", "safety")
-# USD per million tokens: input, cached input, output. A model that isn't here gets no cost.
-# These are the prices of the paid tier: with a free key nothing is charged.
-PRICES = {"gemini-3.5-flash-lite": (0.30, 0.03, 2.50)}
 
 # Lines of the rules, without the greeting examples: those are meant to be said.
 _RULES = SYSTEM_PROMPT_TEMPLATE.split("## Language Rules")[1].split("## Greeting")[0]
@@ -128,7 +126,7 @@ def summarize(cases: list[dict], runs: list[dict], model: str) -> dict:
         for r in runs if "search" in r["scores"]
     ]
     tokens = [sum(u[i] for r in runs for u in r["usage"]) for i in range(3)]
-    price = PRICES.get(model)
+    cost = get_cost(model, *tokens)
     return {
         "pass_rate": {i: round(sum(r["passed"] for r in rs) / len(rs), 2) for i, rs in by_case.items()},
         "scores": {s: rate([not r["scores"][s] for r in runs if s in r["scores"]]) for s in SCORES},
@@ -139,8 +137,7 @@ def summarize(cases: list[dict], runs: list[dict], model: str) -> dict:
         "search_policies_called": rate([any(c["name"] == "search_policies" for c in r["calls"]) for r in policy_runs]),
         "right_section_first": rate(firsts),
         "tokens": dict(zip(("input", "cached", "output"), tokens)),
-        "cost_usd": price and round(
-            ((tokens[0] - tokens[1]) * price[0] + tokens[1] * price[1] + tokens[2] * price[2]) / 1_000_000, 4),
+        "cost_usd": cost and round(cost, 4),
         "errors": [f"{r['case']}: {r['error']}" for r in runs if "error" in r],
     }
 
@@ -215,6 +212,7 @@ async def main() -> int:
 
     agent.MODEL = options.model
     agent._log_usage = _record_usage
+    agent.client = agent.client.with_options(max_retries=2)  # nobody waits here, so a reached limit may take a minute
     if options.rpm:
         _limit_calls(options.rpm)
     logging.disable(logging.WARNING)

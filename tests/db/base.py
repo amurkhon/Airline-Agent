@@ -1,5 +1,7 @@
 """Shared setup: a migrated, empty database with one booking, and a scripted OpenAI client."""
+import asyncio
 import copy
+import json
 import subprocess
 import sys
 import unittest
@@ -11,14 +13,24 @@ import httpx
 from sqlalchemy import select, text
 
 from app.agent import agent
+from app.config import settings
 from app.db.database import async_session, engine, short_engine
 from app.main import app
 from app.models import Airport, Booking, Flight, Passenger
-from tests.fake_openai import calls, says  # noqa: F401 — the tests import them from here
+from tests.fake_openai import FakeStream, calls, says  # noqa: F401 — the tests import them from here
 
 PNR = "QSTEST"
 LAST_NAME = "Valiyev"
 _migrated = False
+
+
+class HangingStream(FakeStream):
+    """Sends its chunks, then never anything else."""
+
+    async def __aiter__(self):
+        async for item in super().__aiter__():
+            yield item
+        await asyncio.Event().wait()
 
 
 class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +53,12 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             ))).scalar_one()
             await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
         await self._add_booking()
+
+        # Many tests send more messages than one user may. tests/db/test_limits.py sets its own limits.
+        for name in ("CHAT_LIMIT_PER_SESSION", "CHAT_LIMIT_PER_IP", "BOOKING_LIMIT_PER_IP", "DAILY_TOKEN_LIMIT"):
+            patcher = patch.object(settings, name, 10**9)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         self.replies = []  # what the model answers next; an exception is raised
         self.requests = []  # the messages of every OpenAI call
@@ -91,3 +109,30 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
         """POST one chat message; the model answers with `replies`."""
         self.replies = list(replies)
         return await self.http.post("/api/chat", json={"message": message, **body})
+
+    async def leave_after(self, text: str, reply: FakeStream, blocked_send: bool = False):
+        """Call the app like a server does, and disconnect once `text` was sent."""
+        self.replies = [reply]
+        left = asyncio.Event()
+        body = [{"type": "http.request", "body": json.dumps({"message": "Hi"}).encode(), "more_body": False}]
+
+        async def receive():
+            if body:
+                return body.pop()
+            await left.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if text.encode() in message.get("body", b""):
+                left.set()
+                if blocked_send:  # a client that doesn't read
+                    await asyncio.Event().wait()
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+            "method": "POST", "scheme": "http", "path": "/api/chat/stream", "raw_path": b"/api/chat/stream",
+            "query_string": b"", "root_path": "", "headers": [(b"content-type", b"application/json")],
+            "client": ("10.0.0.1", 1), "server": ("test", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), 5)
+        self.assertTrue(left.is_set())

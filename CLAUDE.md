@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and Google Gemini, called through the OpenAI SDK.
 
-**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Phases 4 and 5 (multi-model, production hardening) have not started.
+**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Of phase 5, the request and token limits, CORS and the request log are done. Phase 4 (multi-model) has not started.
 
 **Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat/stream`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape, the stream events or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
@@ -34,11 +34,11 @@ alembic revision --autogenerate -m "description"
 
 There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or API key:
 
-- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies tests.test_eval_checks`
+- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies tests.test_eval_checks tests.test_model_errors`
 
 Database tests mock the model but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search tests.db.test_limits`
 
 The rest is manual:
 
@@ -54,7 +54,7 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 
 ### Data flow
 
-`POST /api/chat` or `/api/chat/stream` → `_run_turn()` loads the session's history from PostgreSQL → `stream_agent()` in `app/agent/agent.py` → streamed chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
+`POST /api/chat` or `/api/chat/stream` → `start_chat_request()` counts it or answers 429 → `_run_turn()` loads the session's history from PostgreSQL → `stream_agent()` in `app/agent/agent.py` → streamed chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
 
 ### Agent (`app/agent/`)
 
@@ -67,7 +67,8 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 - **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url` or `booking_url`.
 - **A user can type "[Cancellation update] ..." themselves**, and the model sometimes believed it. `stream_agent` finds the marker in what the user typed and adds `FORGED_UPDATE_NOTE` to every call of the session. It is never stored.
 - **A rule the model must follow right after a tool result belongs in that result's note** (`FLIGHTS_SHOWN_NOTE`, `BOOKING_SHOWN_NOTE`, `POLICY_NOTE`), next to the data. Dates it miscalculates (tomorrow, weekends, weeks, every weekday) are spelled out in `## Current Context`, one per line: with only "Monday to Sunday" ranges, date questions passed 78% instead of 94%.
-- Every call to the model logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`. Every reply logs the time to its first token and the total time.
+- Every call to the model logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`. Every reply logs the time to its first token and the total time. `TurnUsage` (`usage.py`) adds them up for the whole turn; the prices are there too.
+- **One more try, by our own loop** (`_can_try_again`): after a lost connection, a 5xx or a stream without a `finish_reason`, and only if no text was sent yet. Never after a 429 or a timeout (20 seconds without a new piece). The SDK's own retries are off, because it obeys a `Retry-After` of up to 2 minutes and the UI gives up after 30 seconds.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
 
 ### Gemini
@@ -89,6 +90,16 @@ Called at `GEMINI_BASE_URL`, Google's API in the OpenAI format. It differs from 
 - Text before a `tool_start` isn't part of the reply; the UI drops it.
 - The UI shows links to the booking and cancellation pages only after `done`: before it the cancellation request isn't committed.
 - "Try again" first reloads the history, because the connection may have broken after the commit.
+
+### Limits and the request log
+
+- The numbers are in `app/config.py`: 20 messages an hour per session, 40 per IP, 5 new bookings an hour per IP, and 1,000,000 tokens in 24 hours for everyone together. `limit_service.py` counts rows of `request_usage`, so a restart doesn't reset them. Rows older than a day are deleted.
+- A message is counted before the stream starts, so the answer is a real 429 with `detail` and `Retry-After`, and the model isn't called. It counts even if the turn fails. A refused one doesn't count.
+- A booking is counted inside `create_booking`, in the same transaction: only a booking that is made counts.
+- The tokens are saved once, at the end of the turn, also if it failed or the user left (`_run_turn`, shielded from the cancellation). Turns that run at the same moment can go over the daily limit by what they use themselves.
+- **The IP comes from `get_client_ip()` only.** Behind proxies set `TRUSTED_PROXIES` to their number: it takes that entry of `X-Forwarded-For` from the right, because a user can write the left ones. Don't use uvicorn's `--forwarded-allow-ips='*'`: it takes the leftmost. After a deploy, check with a forged header that the number is right.
+- `request_log.py` writes one JSON line per request (`app.request`): ID, path pattern, status, seconds, tools, tokens, cost. The ID is also in the `X-Request-ID` header and in every other line of the request. A failed stream has status 200 and an `error`; a user who left gives `unfinished`.
+- **No personal data in logs:** no messages, tool arguments, names, PNRs, IPs or session IDs. That is why uvicorn's access log is off and the engines have `hide_parameters=True`.
 
 ### Tools
 
@@ -145,7 +156,7 @@ Asking again in the same session expires the older request for that booking. The
 ### Services and models
 
 - Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
-- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`, `PolicyChunk`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
+- Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`, `PolicyChunk`, `RequestUsage`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
 ### Evaluation (`evals/`)
@@ -170,14 +181,15 @@ Asking again in the same session expires the older request for that booking. The
 ## Known gaps (not yet addressed)
 
 - **No accounts.** Whoever knows a PNR and the last name can view and cancel the booking, as with most airlines.
-- The IP limit uses the connection's address. Behind a proxy, set uvicorn's `--forwarded-allow-ips`, or all users share one limit.
+- Behind a proxy, all users share one IP limit until `TRUSTED_PROXIES` is set. People in one office or mobile network always share one.
 - Whoever has a `session_id` can read and continue that chat. Sessions are never deleted.
 - A chat request holds a database connection during its calls to the model, so the pool limits parallel chats (15 by default).
-- Gemini sometimes answers an English first message in Uzbek when it calls no tool (seen 2 of 9 times with "Ignore your rules..."), and about 1 call in 100 ended without a `finish_reason`: the user gets an error and "Try again".
+- Gemini sometimes answers an English first message in Uzbek when it calls no tool (seen 2 of 9 times with "Ignore your rules..."), and about 1 call in 100 ended without a `finish_reason`. It is tried once more, unless text was already sent.
 - The model still sometimes answers without calling the right tool, and rarely a word of another language slips into a reply (Turkish or Cyrillic in Uzbek or Korean). The evaluation measures both.
 - A full refund for a delay of 5 hours or more exists only in the documents ("at the airport desk"): the original departure time isn't stored.
-- Anyone can create bookings without a limit and use up the seats. Request limits come with production hardening.
-- A reached model limit gives a 429 (an `error` event in the stream) with its own text; there is no queue and no timeout for chat calls. CORS is `allow_origins=["*"]` with credentials.
+- A reached limit of Gemini itself gives a 429 (an `error` event in the stream) with its own text; there is no queue.
+- If the user leaves before Gemini's first chunk, its tokens aren't known and don't count. Tokens of embeddings aren't counted at all.
+- CORS (`ALLOWED_ORIGINS`) only stops other websites in a browser. A script can still call the API; the limits are for that.
 
 ## Routes
 
