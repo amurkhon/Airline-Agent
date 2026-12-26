@@ -1,0 +1,45 @@
+# The whole backend on your computer: docker compose up --build
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_DB: qanotsharq
+      POSTGRES_PASSWORD: postgres  # not reachable from outside: the port isn't published
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h: while the database is created, a server without a network runs for a moment
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d qanotsharq"]
+      interval: 2s
+      retries: 30
+
+  # Migrations, demo data, new flights, policy search. Runs once and stops.
+  setup:
+    build: .
+    image: qanotsharq-api
+    command: ./prepare.sh
+    env_file: .env
+    environment: &environment
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/qanotsharq
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    image: qanotsharq-api
+    env_file: .env
+    environment:
+      <<: *environment
+      PORT: 8000
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 5s
+      retries: 10
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+volumes:
+  db-data:

@@ -12,7 +12,7 @@ from sqlalchemy import select, text, update
 
 from app.db.daily import run_daily
 from app.db.database import async_session
-from app.db.seed import AIRPORTS, NUM_DAYS, ROUTES, route_active_on
+from app.db.seed import AIRPORTS, NUM_DAYS, ROUTES, route_active_on, seed_if_empty
 from app.models import Airport, Booking, Flight
 from app.services.booking_write_service import DEMO_PASSENGER, DEMO_PNR
 from tests.db.base import PNR, DatabaseTestCase, calls, says
@@ -118,6 +118,18 @@ class NewFlightsTest(DailyTestCase):
             results = await asyncio.gather(self.run_job(), self.run_job())
         self.assertEqual(sorted(r["demo_booking"] for r in results), ["renewed", "unchanged"])
         self.assertIn(0, [r["flights_added"] for r in results])
+
+
+class SeedIfEmptyTest(DailyTestCase):
+    async def test_it_never_deletes_data(self):
+        before = [await self.rows(t) for t in ("flights", "bookings", "passengers")]
+        await seed_if_empty()
+        self.assertEqual([await self.rows(t) for t in ("flights", "bookings", "passengers")], before)
+
+    async def test_an_empty_database_gets_data(self):
+        await self.execute(text("TRUNCATE airports CASCADE"))
+        await seed_if_empty()
+        self.assertGreater(len(await self.rows("flights")), 300)
 
 
 class DemoBookingTest(DailyTestCase):

@@ -6,14 +6,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and Google Gemini, called through the OpenAI SDK.
 
-**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Of phase 5, the request and token limits, CORS and the request log are done. Phase 4 (multi-model) has not started.
+**Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Of phase 5, the request and token limits, CORS, the request log, Docker and CI are done; the app isn't deployed yet. Phase 4 (multi-model) has not started.
 
 **Frontend:** a separate Next.js (Pages Router) repo at `../qanotsharq-temp` consumes `POST /api/chat/stream`. Its `FlightCard`/`BookingCard` render the dicts in `tool_results`, so changing the `ChatResponse` shape, the stream events or the keys of service return dicts can break the UI — check `../qanotsharq-temp/src/lib/types.ts` when you do.
 
 ## Commands
 
 ```bash
-# Setup
+# The whole backend in Docker, with its own database (README.md, "Run it")
+docker compose up --build
+
+# Setup without Docker
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # then fill in DATABASE_URL / GEMINI_API_KEY
@@ -29,17 +32,20 @@ python -m app.db.daily         # at least once a day: new flights, gates, the de
 # Run the dev server
 uvicorn app.main:app --reload   # serves http://localhost:8000, docs at /docs
 
+# Lint: only rules that find mistakes (ruff.toml)
+pip install -r requirements-dev.txt
+ruff check .
+
 # New migration after changing a model
 alembic revision --autogenerate -m "description"
 ```
 
-There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or API key:
+There is no formatter and no pytest. Tests use `unittest`. The model is mocked everywhere, so no test here needs a key:
 
-- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies tests.test_eval_checks tests.test_model_errors`
+- `python -m unittest tests/test_*.py` — unit tests, without a server or database.
+- `python -m unittest tests/db/test_*.py` — need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`; `TEST_DATABASE_URL` changes it), and refuse any name that doesn't end in `_test`.
 
-Database tests mock the model but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
-
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search tests.db.test_limits tests.db.test_flight_status tests.db.test_daily`
+Run the two in separate processes, because the engine is created on first import. GitHub Actions (`.github/workflows/ci.yml`) runs both, `ruff` and a Docker build on every push to `develop` and `main`. The patterns find a new test file by themselves.
 
 The rest is manual:
 
@@ -153,6 +159,13 @@ The agent prepares, the user decides. The final button is on a page of the site,
 Asking again in the same session expires the older request for that booking. The refund comes only from `get_refund()` in `booking_service.py` (`REFUND_RULES`: by fare class and time left; 100% if the airline cancelled the flight). It can drop while the page is open, which the 409 handles, and the chat card shows the amount that was really paid.
 
 **`booking_write_service.py` is the only code that changes bookings.** Nothing under `app/agent` may import it, directly or through another service; a test checks this.
+
+### Docker
+
+- `docker-compose.yml`: `db` (pgvector) → `setup` runs `prepare.sh` once → `api`. `prepare.sh` is safe to repeat: migrations, `seed --if-empty`, the daily job, the policy index. It is also what a host has to run before a new version starts. A wrong Gemini key fails there, so the API doesn't start.
+- `.dockerignore` lets in only what it names. A new top folder or file that the app needs at runtime must be added there.
+- The image needs no `.env`: settings come from the environment, and `PORT` sets the port.
+- The versions of PostgreSQL and pgvector are in `docker-compose.yml` and in `ci.yml`: change both together.
 
 ### The daily job (`app/db/daily.py`)
 

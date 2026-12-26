@@ -8,10 +8,7 @@ from alembic import context
 
 from app.config import settings
 from app.db.database import Base
-from app.models import (
-    Airport, Booking, BookingPassenger, ChatSession, Conversation, FailedLookup, Flight, Passenger,
-    PendingCancellation, PolicyChunk, RequestUsage, VerifiedBooking,
-)
+import app.models  # noqa: F401 — the import adds every table to Base.metadata
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

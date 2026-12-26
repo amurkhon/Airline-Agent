@@ -1,8 +1,10 @@
 """Seed script: clears and repopulates the database with sample QanotSharq Airlines data.
 
 Run as: python -m app.db.seed
+        python -m app.db.seed --if-empty   # deletes nothing: does nothing if there is data
 """
 
+import argparse
 import asyncio
 import random
 import string
@@ -10,7 +12,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app import clock
 from app.db.database import async_session
@@ -247,5 +249,16 @@ async def seed() -> None:
         )
 
 
+async def seed_if_empty() -> None:
+    async with async_session() as session:
+        has_data = (await session.execute(select(Airport.code).limit(1))).first() is not None
+    if has_data:
+        print("The database already has data, nothing changed.")
+    else:
+        await seed()
+
+
 if __name__ == "__main__":
-    asyncio.run(seed())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--if-empty", action="store_true", help="do nothing if the database has data")
+    asyncio.run(seed_if_empty() if parser.parse_args().if_empty else seed())

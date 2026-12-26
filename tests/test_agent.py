@@ -138,14 +138,14 @@ def run_tests():
         try:
             result = test["action"]()
             if test["check"](result):
-                print(f"  ✅ PASSED")
+                print("  ✅ PASSED")
                 if isinstance(result, dict) and "response" in result:
                     # Print first 200 chars of response
                     print(f"  Response: {result['response'][:200]}...")
                     print(f"  Tools: {result.get('tool_calls_made', [])}")
                 passed += 1
             else:
-                print(f"  ❌ FAILED")
+                print("  ❌ FAILED")
                 print(f"  Result: {json.dumps(result, indent=2, ensure_ascii=False)[:500]}")
                 failed += 1
         except Exception as e:

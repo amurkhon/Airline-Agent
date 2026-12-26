@@ -1,0 +1,9 @@
+# Nothing gets into the image unless it is named here, so .env never does
+*
+!requirements.txt
+!alembic.ini
+!alembic
+!app
+!docs/policies
+!prepare.sh
+**/__pycache__

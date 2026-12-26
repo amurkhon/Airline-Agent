@@ -1,0 +1,11 @@
+# Only rules that find mistakes. No formatting rules.
+line-length = 120
+target-version = "py313"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B"]
+ignore = [
+    "B007",  # `async for event in events: pass` is how the last event is found
+    "B008",  # Depends() and Query() as defaults are the way of FastAPI
+    "B905",  # zip() without strict=
+]
