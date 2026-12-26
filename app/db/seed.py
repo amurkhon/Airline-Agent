@@ -16,8 +16,6 @@ from app import clock
 from app.db.database import async_session
 from app.models import Airport, Booking, ChatSession, FailedLookup, Flight, Passenger
 
-random.seed(42)  # deterministic output, so repeated runs produce the same data
-
 AIRPORTS = [
     {"code": "TAS", "name": "Tashkent International Airport", "city": "Tashkent", "country": "Uzbekistan", "timezone": "Asia/Tashkent"},
     {"code": "SKD", "name": "Samarkand International Airport", "city": "Samarkand", "country": "Uzbekistan", "timezone": "Asia/Tashkent"},
@@ -100,53 +98,49 @@ def seat_counts(aircraft: str) -> tuple[int, int]:
     return 180, 16
 
 
+def flight_values(route: dict, day: date, timezone: ZoneInfo, now: datetime) -> dict:
+    """The columns of one flight. `day` is local at the origin, whose timezone this is."""
+    departure_time = datetime.combine(day, route["departure"], tzinfo=timezone)
+    arrival_time = departure_time + route["duration"]
+
+    if departure_time < now:
+        status = "arrived" if arrival_time < now else "departed"
+    else:
+        status = "delayed" if random.random() < DELAY_PROBABILITY else "scheduled"
+        if status == "delayed":
+            delay = timedelta(minutes=random.randint(30, 120))
+            departure_time += delay
+            arrival_time += delay
+
+    gate = random.choice(GATES) if abs(departure_time - now) <= GATE_WINDOW else None
+
+    aircraft = pick_aircraft(route["duration"])
+    economy_seats, business_seats = seat_counts(aircraft)
+
+    return {
+        "flight_number": route["flight_number"],
+        "origin": route["origin"],
+        "destination": route["destination"],
+        "service_date": day,
+        "departure_time": departure_time,
+        "arrival_time": arrival_time,
+        "aircraft": aircraft,
+        "status": status,
+        "economy_price": Decimal(route["economy_price"]),
+        "business_price": Decimal(route["business_price"]),
+        "economy_seats": economy_seats,
+        "business_seats": business_seats,
+        "gate": gate,
+    }
+
+
 def build_flights(airport_tz: dict[str, str]) -> list[Flight]:
     now = clock.now()
-    today = now.date()
-    flights = []
-
-    for route in ROUTES:
-        for day_offset in range(NUM_DAYS):
-            day = today + timedelta(days=day_offset)
-            if not route_active_on(route, day):
-                continue
-
-            tz = ZoneInfo(airport_tz[route["origin"]])
-            departure_time = datetime.combine(day, route["departure"], tzinfo=tz)
-            arrival_time = departure_time + route["duration"]
-
-            if departure_time < now:
-                status = "arrived" if arrival_time < now else "departed"
-            else:
-                status = "delayed" if random.random() < DELAY_PROBABILITY else "scheduled"
-                if status == "delayed":
-                    delay = timedelta(minutes=random.randint(30, 120))
-                    departure_time += delay
-                    arrival_time += delay
-
-            gate = random.choice(GATES) if abs(departure_time - now) <= GATE_WINDOW else None
-
-            aircraft = pick_aircraft(route["duration"])
-            economy_seats, business_seats = seat_counts(aircraft)
-
-            flights.append(
-                Flight(
-                    flight_number=route["flight_number"],
-                    origin=route["origin"],
-                    destination=route["destination"],
-                    departure_time=departure_time,
-                    arrival_time=arrival_time,
-                    aircraft=aircraft,
-                    status=status,
-                    economy_price=Decimal(route["economy_price"]),
-                    business_price=Decimal(route["business_price"]),
-                    economy_seats=economy_seats,
-                    business_seats=business_seats,
-                    gate=gate,
-                )
-            )
-
-    return flights
+    days = [now.date() + timedelta(days=n) for n in range(NUM_DAYS)]
+    return [
+        Flight(**flight_values(route, day, ZoneInfo(airport_tz[route["origin"]]), now))
+        for route in ROUTES for day in days if route_active_on(route, day)
+    ]
 
 
 def generate_pnr(used: set[str]) -> str:
@@ -219,6 +213,7 @@ def build_bookings(passengers: list[Passenger], flights: list[Flight]) -> list[B
 
 
 async def seed() -> None:
+    random.seed(42)  # the same data in every run
     async with async_session() as session:
         # clear existing data, respecting FK dependencies
         await session.execute(delete(ChatSession))  # everything stored for a session goes with it

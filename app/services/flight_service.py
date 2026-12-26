@@ -48,7 +48,7 @@ def flight_search_dict(flight: Flight) -> dict:
         "departure_time": _local_departure(flight).isoformat(),
         "arrival_time": _local_arrival(flight).isoformat(),
         "aircraft": flight.aircraft,
-        "status": flight.status,
+        "status": flight.current_status,
         "economy_price": float(flight.economy_price) if flight.economy_price is not None else None,
         "business_price": float(flight.business_price) if flight.business_price is not None else None,
         "economy_seats": flight.economy_seats,
@@ -65,7 +65,7 @@ def _flight_status_dict(flight: Flight) -> dict:
         "destination_city": flight.destination_airport.city,
         "departure_time": _local_departure(flight).isoformat(),
         "arrival_time": _local_arrival(flight).isoformat(),
-        "status": flight.status,
+        "status": flight.current_status,
         "gate": flight.gate,
         "aircraft": flight.aircraft,
     }

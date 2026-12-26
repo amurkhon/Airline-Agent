@@ -7,7 +7,7 @@ tests/db/test_cancellation.py checks that.
 import secrets
 import string
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 
@@ -24,6 +24,13 @@ from app.services.booking_service import (
 from app.services.conversation_service import add_messages, session_exists
 from app.services.flight_service import find_flight
 from app.services.limit_service import count_booking
+
+# Anyone may open and cancel this booking: the README names it.
+DEMO_PNR = "QSDEMO"
+DEMO_PASSENGER = {"first_name": "Timur", "last_name": "Nazarov"}
+DEMO_FLIGHT = "QS-101"
+DEMO_DAYS_AHEAD = 10
+DEMO_MIN_TIME_LEFT = timedelta(days=4)  # 72 hours for the full refund, and a day until the next run
 
 
 class Refused(Exception):
@@ -42,6 +49,11 @@ def _take_seats(flight: Flight, fare_class: str, count: int) -> None:
         flight.business_seats -= count
     else:
         flight.economy_seats -= count
+
+
+async def _lock_flight(db: AsyncSession, flight_id: int) -> Flight:
+    stmt = select(Flight).where(Flight.id == flight_id).with_for_update(key_share=True)
+    return (await db.execute(stmt.execution_options(populate_existing=True))).scalar_one()
 
 
 async def _new_pnr(db: AsyncSession) -> str:
@@ -142,10 +154,7 @@ async def answer_cancellation(
 
         booking.status = "cancelled"
         booking.cancelled_at = clock.now()
-        flight = (await db.execute(
-            select(Flight).where(Flight.id == booking.flight_id).with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        )).scalar_one()
+        flight = await _lock_flight(db, booking.flight_id)
         _take_seats(flight, booking.fare_class, -len(passenger_names(booking)))
         pending.status = "cancelled"
         pending.refund_amount = refund
@@ -156,3 +165,53 @@ async def answer_cancellation(
 
     # Only the server can write a system message, so the model can trust this one (see _merge_system_messages).
     await add_messages(db, session_id, [{"role": "system", "content": f"[Cancellation update] {outcome}"}])
+
+
+async def renew_demo_booking(db: AsyncSession) -> str:
+    """Make the demo booking confirmed again, on a flight in the future. For app/db/daily.py. The caller commits.
+
+    Only if a visitor cancelled it or its flight is near, so it doesn't change under those who look at it.
+    """
+    # In the order of answer_cancellation (request, booking, flight), or the two could wait for each other.
+    requests = (await db.execute(
+        select(PendingCancellation)
+        .where(PendingCancellation.pnr_code == DEMO_PNR, PendingCancellation.status == "pending")
+        .with_for_update()
+    )).scalars().all()
+    booking = await load_booking(db, DEMO_PNR, lock=True)
+    now = clock.now()
+    if (
+        booking and booking.status == "confirmed" and booking.flight.status != "cancelled"
+        and booking.flight.departure_time - now >= DEMO_MIN_TIME_LEFT
+    ):
+        return "unchanged"
+
+    if booking is None:
+        passenger = Passenger(**DEMO_PASSENGER)
+        db.add(passenger)
+        await db.flush()
+        booking = Booking(pnr_code=DEMO_PNR, passenger_id=passenger.id, fare_class="economy", seat_number="12A")
+    elif booking.status != "cancelled":  # cancelling has already given the seat back
+        _take_seats(await _lock_flight(db, booking.flight_id), booking.fare_class, -1)
+
+    flight = await _find_demo_flight(db)
+    _take_seats(flight, booking.fare_class, 1)
+    booking.flight_id = flight.id
+    booking.status = "confirmed"
+    booking.cancelled_at = None
+    booking.booked_at = now
+    booking.total_price = get_total_price(flight, booking.fare_class, 1)
+    db.add(booking)  # only now: the queries above would store a new one without its flight
+    for request in requests:  # their pages show the old flight
+        request.expires_at = min(request.expires_at, now)
+    await db.flush()
+    return "renewed"
+
+
+async def _find_demo_flight(db: AsyncSession) -> Flight:
+    """A flight with a free seat, locked. Usually DEMO_DAYS_AHEAD from now."""
+    for days in range(DEMO_DAYS_AHEAD, DEMO_DAYS_AHEAD + 10):
+        flight = await find_flight(db, DEMO_FLIGHT, (clock.now() + timedelta(days=days)).date(), lock=True)
+        if get_offer_error(flight, "economy", 1) is None:
+            return flight
+    raise RuntimeError(f"No {DEMO_FLIGHT} with a free seat for the demo booking")

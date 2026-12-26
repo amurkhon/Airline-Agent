@@ -31,7 +31,7 @@ def flight_to_dict(flight: Flight) -> dict:
         "destination_city": flight.destination_airport.city,
         "departure_time": _local_departure(flight).isoformat(),
         "arrival_time": _local_arrival(flight).isoformat(),
-        "status": flight.status,
+        "status": flight.current_status,
     }
 
 

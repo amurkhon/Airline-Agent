@@ -8,6 +8,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import select, text
@@ -88,7 +89,8 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             ])
             await db.flush()
             flight = Flight(
-                flight_number="QS-101", origin="TAS", destination="ICN", departure_time=departure,
+                flight_number="QS-101", origin="TAS", destination="ICN",
+                service_date=departure.astimezone(ZoneInfo("Asia/Tashkent")).date(), departure_time=departure,
                 arrival_time=departure + timedelta(hours=7), aircraft="Boeing 787-8", status="scheduled",
                 economy_price=450, business_price=1200, economy_seats=150, business_seats=30,
             )

@@ -24,6 +24,7 @@ cp .env.example .env   # then fill in DATABASE_URL / GEMINI_API_KEY
 alembic upgrade head
 python -m app.db.index_policies   # after changing docs/policies/; safe to repeat, needs the Gemini key
 python -m app.db.seed          # DESTRUCTIVE: deletes all rows in every table, then reseeds
+python -m app.db.daily         # at least once a day: new flights, gates, the demo booking. Deletes nothing
 
 # Run the dev server
 uvicorn app.main:app --reload   # serves http://localhost:8000, docs at /docs
@@ -38,7 +39,7 @@ There is no lint, format, or pytest setup. Unit tests use `unittest` and need no
 
 Database tests mock the model but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
-- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search tests.db.test_limits`
+- `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search tests.db.test_limits tests.db.test_flight_status tests.db.test_daily`
 
 The rest is manual:
 
@@ -152,6 +153,13 @@ The agent prepares, the user decides. The final button is on a page of the site,
 Asking again in the same session expires the older request for that booking. The refund comes only from `get_refund()` in `booking_service.py` (`REFUND_RULES`: by fare class and time left; 100% if the airline cancelled the flight). It can drop while the page is open, which the 409 handles, and the chat card shows the amount that was really paid.
 
 **`booking_write_service.py` is the only code that changes bookings.** Nothing under `app/agent` may import it, directly or through another service; a test checks this.
+
+### The daily job (`app/db/daily.py`)
+
+- The seed covers 30 days. The job fills the same 30 days again from `ROUTES`, so it also closes a gap of missed days. `flight_values()` in `seed.py` makes a flight for both. An existing flight isn't touched.
+- `Flight.service_date` is the planned local day and unique with the flight number, so a second run adds nothing, even if a delay moved a flight past midnight. "Flights on date X" still means the actual departure.
+- **Show `flight.current_status`, never `flight.status`.** Nobody updates `status` when the plane leaves; `current_status` gives `departed` and `arrived` by the clock.
+- **Demo booking:** PNR `QSDEMO`, last name `Nazarov`. `renew_demo_booking()` confirms it again if a visitor cancelled it, and moves it to a flight 10 days ahead when less than 4 days are left, so the refund is always 100%. Open cancellation pages of it expire. Until the next run a cancelled one stays cancelled for everyone, so an hourly schedule is better than a daily one. The seed doesn't make it.
 
 ### Services and models
 
