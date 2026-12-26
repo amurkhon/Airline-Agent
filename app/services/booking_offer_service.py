@@ -1,11 +1,12 @@
 """What a new booking would be and cost. Nothing here writes, so the agent may use it."""
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import clock
 from app.models import Flight
 from app.services.flight_service import find_flight, flight_search_dict, search_flights
 
@@ -26,7 +27,7 @@ def get_offer_error(flight: Optional[Flight], fare_class: str, passengers: int) 
     """Why this can't be booked, or None if it can. Safe to show to the user."""
     if flight is None:
         return "There is no such flight on that date"
-    if flight.status not in ("scheduled", "delayed") or flight.departure_time <= datetime.now(UTC):
+    if flight.status not in ("scheduled", "delayed") or flight.departure_time <= clock.now():
         return "This flight can't be booked any more"
     if (flight.business_price if fare_class == "business" else flight.economy_price) is None:
         return "This class isn't sold on this flight"
@@ -45,7 +46,7 @@ async def find_bookable_flights(
         flights = [flight_search_dict(flight)] if flight else []
     else:
         flights = await search_flights(db, origin, destination, day.isoformat())
-    now = datetime.now(UTC)
+    now = clock.now()
     return [
         f for f in flights
         if f["status"] in ("scheduled", "delayed") and datetime.fromisoformat(f["departure_time"]) > now

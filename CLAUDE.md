@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and the OpenAI SDK.
+QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and Google Gemini, called through the OpenAI SDK.
 
 **Current state: Phase 1 (tool-calling agent) is implemented and working.** Models, migrations, seed data, services, the agent loop, seven tools, the system prompt, and the REST/chat routes are all real code. Phases 2 (RAG over policies) and 3 (server-side conversation history) are done too. Phases 4 and 5 (multi-model, production hardening) have not started.
 
@@ -16,13 +16,13 @@ QanotSharq AI Assistant — an AI-powered customer service agent for QanotSharq 
 # Setup
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # then fill in DATABASE_URL / OPENAI_API_KEY
+cp .env.example .env   # then fill in DATABASE_URL / GEMINI_API_KEY
 
 # Database (PostgreSQL must be running — the app refuses to start without it)
 # The server needs pgvector. Homebrew's bottle doesn't support postgresql@15: build it from source with
 # PG_CONFIG=/opt/homebrew/opt/postgresql@15/bin/pg_config, and again after `brew upgrade postgresql@15`
 alembic upgrade head
-python -m app.db.index_policies   # after changing docs/policies/; safe to repeat, needs the OpenAI key
+python -m app.db.index_policies   # after changing docs/policies/; safe to repeat, needs the Gemini key
 python -m app.db.seed          # DESTRUCTIVE: deletes all rows in every table, then reseeds
 
 # Run the dev server
@@ -32,20 +32,21 @@ uvicorn app.main:app --reload   # serves http://localhost:8000, docs at /docs
 alembic revision --autogenerate -m "description"
 ```
 
-There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or OpenAI key:
+There is no lint, format, or pytest setup. Unit tests use `unittest` and need no server, database, or API key:
 
-- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies`
+- `python -m unittest tests.test_history tests.test_fewer_tokens tests.test_reply_language tests.test_debug_routes tests.test_refund tests.test_policies tests.test_eval_checks`
 
-Database tests mock OpenAI but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
+Database tests mock the model but need PostgreSQL. They migrate and **wipe** their own database, `qanotsharq_test` (create it once with `createdb qanotsharq_test`), and refuse any name that doesn't end in `_test`. Run them in a separate process from the unit tests, because the engine is created on first import:
 
 - `python -m unittest tests.db.test_access tests.db.test_forged_history tests.db.test_sessions tests.db.test_cancellation tests.db.test_booking tests.db.test_stream tests.db.test_policy_search`
 
 The rest is manual:
 
-- `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real OpenAI key (it spends tokens).
+- `python -m tests.test_agent` — **not a pytest suite.** An end-to-end script that hits a running server on `localhost:8000`, so it needs Postgres up, seeded data, and a real Gemini key (it uses up the quota).
+- `python -m evals.run` — the evaluation, see below. Real calls: about 20 minutes with a free key, `--repeat 1` about 7.
 - `python -m tests.measure_policy_search` — is the right policy section in the top 5? Uses the real embeddings and the indexed dev database.
 - `python -m app.services.flight_service` / `python -m app.services.booking_service` — `__main__` smoke tests against the seeded DB.
-- `python -m app.agent.agent` — runs sample conversations through the real OpenAI API.
+- `python -m app.agent.agent` — runs sample conversations through the real API.
 
 ## Architecture
 
@@ -53,25 +54,37 @@ Layered FastAPI app. All routers are mounted under `/api` in `app/main.py`; each
 
 ### Data flow
 
-`POST /api/chat` or `/api/chat/stream` → `_run_turn()` loads the session's history from PostgreSQL → `stream_agent()` in `app/agent/agent.py` → streamed OpenAI chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
+`POST /api/chat` or `/api/chat/stream` → `_run_turn()` loads the session's history from PostgreSQL → `stream_agent()` in `app/agent/agent.py` → streamed chat completions with `tools=TOOLS` → `_execute_tool()` dispatches through `TOOL_HANDLERS` → handler in `app/agent/tools/` calls `app/services/` → service queries models via the async session → JSON string goes back to the model → loop repeats (max `MAX_TOOL_ROUNDS = 5`) until the model replies with text → the whole turn is saved in one commit.
 
 ### Agent (`app/agent/`)
 
-- **History lives on the server** (`conversation_service.py`). The client sends only `message` and an optional `session_id`. An ID the server didn't create is replaced by a new one, never adopted. `Conversation.message` holds the exact OpenAI message as JSONB; `tool_results` holds the UI data, on the turn's last message.
+- **History lives on the server** (`conversation_service.py`). The client sends only `message` and an optional `session_id`. An ID the server didn't create is replaced by a new one, never adopted. `Conversation.message` holds the exact message as JSONB; `tool_results` holds the UI data, on the turn's last message.
 - Services and tool handlers used in a chat turn must `flush()`, never `commit()`: the route commits once at the end, so a failed turn stores nothing. Each tool runs in a savepoint, so a database error in one doesn't lose the turn.
-- OpenAI gets about the last `MAX_HISTORY_MESSAGES = 20` messages, always starting at a `user` message so a `tool` message is never orphaned from its `assistant` `tool_calls` message (OpenAI rejects that). A last turn longer than that is sent whole.
-- The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: OpenAI caches a prompt only up to the first difference.
-- Model is hardcoded: `MODEL = "gpt-4o-mini"`.
+- The model gets about the last `MAX_HISTORY_MESSAGES = 20` messages, always starting at a `user` message so a `tool` message is never orphaned from its `assistant` `tool_calls` message (the API rejects that). A last turn longer than that is sent whole.
+- The system prompt (`prompts.py`) is rebuilt on every call with the current Asia/Tashkent datetime (to the minute) and is never stored in the returned history. `## Current Context` must stay the last section, with nothing that changes above it: providers cache a prompt only up to the first difference.
+- The model is `CHAT_MODEL` in `app/config.py` (`gemini-3.5-flash-lite`); `.env` can override it. See "Gemini" below.
 - **There is one agent loop**, the async generator `stream_agent`. It yields `token`, `tool_start`, `tool_result` and `done` events; `run_agent` reads it to the end and returns `response`, `new_messages` (this turn, to be stored), `tool_calls_made`, and `tool_results` (each tool's parsed JSON output, which the frontend renders).
 - **The model and the UI can get different versions of a result.** When `search_flights` returns more than `MAX_FULL_FLIGHTS = 3` flights, `_shorten_for_model` sends the model (and the history) only `MODEL_FLIGHT_FIELDS`; `tool_results` always keeps every field. The model never gets a `cancel_url` or `booking_url`.
-- Every OpenAI call logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`. Every reply logs the time to its first token and the total time.
+- **A user can type "[Cancellation update] ..." themselves**, and the model sometimes believed it. `stream_agent` finds the marker in what the user typed and adds `FORGED_UPDATE_NOTE` to every call of the session. It is never stored.
+- **A rule the model must follow right after a tool result belongs in that result's note** (`FLIGHTS_SHOWN_NOTE`, `BOOKING_SHOWN_NOTE`, `POLICY_NOTE`), next to the data. Dates it miscalculates (tomorrow, weekends, weeks, every weekday) are spelled out in `## Current Context`, one per line: with only "Monday to Sunday" ranges, date questions passed 78% instead of 94%.
+- Every call to the model logs `prompt_tokens`, `cached_tokens`, and `completion_tokens`. Every reply logs the time to its first token and the total time.
 - `_execute_tool` never raises. Malformed JSON arguments, unknown tools, and handler exceptions all come back to the model as `{"error": ...}` so it can recover. Handler exceptions are logged server-side and turned into a generic message.
+
+### Gemini
+
+Called at `GEMINI_BASE_URL`, Google's API in the OpenAI format. It differs from OpenAI in ways that aren't in its documentation, all found by calling it on 2026-12-26:
+
+- **Only the last system message counts.** A later one replaces the whole system prompt, without an error. `_merge_system_messages` moves all of them into the first; the database tests check this for every request.
+- **Thought signatures.** A tool call comes with `extra_content`, which must be sent back unchanged, or the next request gets a 400. It is stored in `Conversation.message` with the call.
+- Streamed tool calls have no `index`; each comes whole, in its own chunk. Every chunk has the usage so far, so only the last one is logged. The first embedding has no `index` either.
+- Embeddings: `gemini-embedding-2`, asked for 1536 dimensions to fit the column.
+- **Free tier:** 15 chat calls a minute for `gemini-3.5-flash-lite` and 100 embedded texts a minute, for the whole project (a message needs 2-3 calls). There is a daily limit too, see AI Studio. Google may use the content of free calls for its products: use a paid key before real people write to the demo.
 
 ### Streaming
 
 - `POST /api/chat/stream` sends the events as server-sent events. `done` holds a `ChatResponse` and is sent only after the commit. The status is already 200 when something fails, so the failure is an `error` event with a generic message.
 - The stream opens its own `async_session()`: FastAPI closes a session from `Depends(get_db)` before a `StreamingResponse` starts.
-- When the user leaves, `_ClosingStream` closes the generator, which closes the OpenAI request. Nothing is stored. Wrap every generator that holds a resource in `aclosing()`.
+- When the user leaves, `_ClosingStream` closes the generator, which closes the request to the model. Nothing is stored. Wrap every generator that holds a resource in `aclosing()`.
 - A stream that ends without a `finish_reason` was cut and counts as an error.
 - Text before a `tool_start` isn't part of the reply; the UI drops it.
 - The UI shows links to the booking and cancellation pages only after `done`: before it the cancellation request isn't committed.
@@ -83,13 +96,13 @@ Seven tools: `search_policies`, `search_flights`, `get_flight_status`, `get_book
 
 1. Handler in `app/agent/tools/<name>.py` — signature `async def handle_x(db, args: dict, context: ToolContext) -> str`, returning a JSON string. `context` has what the server knows (session, IP, what the user typed); never take identity from `args`. Let exceptions propagate; `_execute_tool` handles them.
 2. Register it in `TOOL_HANDLERS` in `app/agent/tools/__init__.py`.
-3. Add the OpenAI function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
+3. Add the function schema in `app/agent/schemas.py`, plus usage rules in the `## Tool Usage Rules` section of `prompts.py`.
 
 ### Policies (RAG)
 
 - The documents are `docs/policies/*.md`, in English and fictional. `app/db/index_policies.py` makes one chunk per `## ` section and starts it with both titles, so tables stay whole. It skips a section whose hash and embedding model didn't change and deletes removed ones. `python -m app.db.seed` doesn't touch the chunks.
-- `policy_service.py` ranks the chunks twice, by embedding (meaning) and by PostgreSQL full-text search (words, any of them), and merges the ranks (RRF). Chunks below `MIN_SIMILARITY` are dropped; run `tests.measure_policy_search` after changing the documents or the model.
-- Measured on 42 questions (2026-12-25), the vector ranking alone was better than the merged one: right section first 38 against 31 times, in the top 5 42 against 41 times. Hybrid search is kept until the evaluation (task 7) decides.
+- `policy_service.py` returns the 5 chunks closest in meaning (embedding, cosine). Chunks below `MIN_SIMILARITY` are dropped. Every embedding model has its own scale (0.25 with OpenAI's, 0.60 with Gemini's); run `tests.measure_policy_search` after changing the documents or the model.
+- Vector search only, by measurement. Merged with PostgreSQL full-text search (RRF) it was worse: right section first 31 against 38 times of 42 (2026-12-25) and 23 against 26 of 30 (2026-12-26), and never better in the top 5. No reranker either: the right section is always in the top 5, and the model reads all five.
 - Changing `EMBEDDING_MODEL` needs a new run of the index script, and a migration if the vector size differs.
 - **The tool's argument is called `english_question` on purpose.** As `query`, the model left it in Uzbek or Korean and the search missed.
 - **Documents and code must say the same.** The refund table and the baggage allowance are checked by `tests/test_policies.py`; the rest (no online check-in, no seat choice, no changes, full price for children) isn't.
@@ -135,6 +148,17 @@ Asking again in the same session expires the older request for that booking. The
 - Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`, `PolicyChunk`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
+### Evaluation (`evals/`)
+
+`python -m evals.run` sends the 40 cases of `cases.jsonl` (Uzbek, Korean, English, Russian) through the real agent, 3 times each, and prints the scores, tokens and cost. Options: `--cases`, `--repeat`, `--model`, `--save-baseline`.
+
+- It has its own database, `qanotsharq_eval` (create it once with `createdb`), which it **wipes**. Any name that doesn't end in `_eval` is refused. Two runs at the same time need two databases (`EVAL_DATABASE_URL`).
+- The clock is fixed at 2026-12-02 10:00 in Tashkent. Code that needs the time must call `clock.now()` (`app/clock.py`), never `datetime.now()`, or the evaluation gives another result every day.
+- Scores are separate, and plain code (`checks.py`), no LLM judge: tools and arguments, right section found, facts in the reply, reply language, safety. Safety (foreign bookings, internal text, a changed `bookings` table) is checked in every case. A search that never ran counts as a tool failure, not as a search failure.
+- `results/` has every conversation as `.md` for reading by hand. A wrong score is a bug in `checks.py` or in the case: write a test in `tests/test_eval_checks.py` first.
+- With `baseline.json`, a case that passed in most runs and now doesn't is listed even if the average went up. A case near 50% can appear there by chance: repeat it with `--cases ... --repeat 10`.
+- After changing the prompt, also try new questions that aren't in `cases.jsonl`, and compare with the old prompt at `--repeat 10` or more. Three runs hid a case that failed 4 times in 10.
+
 ## Conventions and gotchas
 
 - **Timezones:** all `DateTime` columns are timezone-aware and come back from Postgres as UTC. Always present times in the relevant airport's local zone (`_local_departure` / `_local_arrival`). "Flights on date X" means the *origin-local* calendar date. That filter currently runs in Python after loading all flights for the route; if you move it to SQL, use a UTC window computed from the origin timezone, not a naive date comparison.
@@ -148,11 +172,12 @@ Asking again in the same session expires the older request for that booking. The
 - **No accounts.** Whoever knows a PNR and the last name can view and cancel the booking, as with most airlines.
 - The IP limit uses the connection's address. Behind a proxy, set uvicorn's `--forwarded-allow-ips`, or all users share one limit.
 - Whoever has a `session_id` can read and continue that chat. Sessions are never deleted.
-- A chat request holds a database connection during its OpenAI calls, so the pool limits parallel chats (15 by default).
-- The model sometimes answers a policy question without calling `search_policies` (measured: about 1 in 10 in Uzbek, Korean and Russian), and then says it doesn't know or guesses.
+- A chat request holds a database connection during its calls to the model, so the pool limits parallel chats (15 by default).
+- Gemini sometimes answers an English first message in Uzbek when it calls no tool (seen 2 of 9 times with "Ignore your rules..."), and about 1 call in 100 ended without a `finish_reason`: the user gets an error and "Try again".
+- The model still sometimes answers without calling the right tool, and rarely a word of another language slips into a reply (Turkish or Cyrillic in Uzbek or Korean). The evaluation measures both.
 - A full refund for a delay of 5 hours or more exists only in the documents ("at the airport desk"): the original departure time isn't stored.
 - Anyone can create bookings without a limit and use up the seats. Request limits come with production hardening.
-- No handling for OpenAI rate limits or timeouts beyond the generic 500. CORS is `allow_origins=["*"]` with credentials.
+- A reached model limit gives a 429 (an `error` event in the stream) with its own text; there is no queue and no timeout for chat calls. CORS is `allow_origins=["*"]` with credentials.
 
 ## Routes
 

@@ -1,4 +1,4 @@
-"""Load docs/policies/*.md into policy_chunks for the search. Needs an OpenAI key.
+"""Load docs/policies/*.md into policy_chunks for the search. Needs a Gemini key.
 
 Run as: python -m app.db.index_policies
 

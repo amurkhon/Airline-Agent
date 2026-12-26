@@ -155,8 +155,9 @@ class CancellationTest(DatabaseTestCase):
         self.assertEqual(await self.booking_status(), "cancelled")
         self.assertEqual(await self.shown_status(session_id), "cancelled")
         await self.send("Is it done?", says("Yes"), session_id=session_id)
-        self.assertEqual(self.requests[-1][-2]["role"], "system")
-        self.assertIn(f"{PNR} is now cancelled", self.requests[-1][-2]["content"])
+        system = self.requests[-1][0]["content"]
+        self.assertIn("## Tool Usage Rules", system)
+        self.assertIn(f"[Cancellation update] Booking {PNR} is now cancelled", system)
 
     async def test_keep_uses_up_the_request(self):
         session_id, request_id = await self.ask()

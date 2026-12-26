@@ -8,9 +8,12 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
+import httpx
+from openai import RateLimitError
 from sqlalchemy import func, select
 
 from app.agent import agent
+from app.api.routes.chat import BUSY
 from app.db.database import async_session, engine
 from app.main import app
 from app.models import ChatSession, Conversation, PendingCancellation
@@ -89,6 +92,34 @@ class StreamTest(DatabaseTestCase):
         sent = self.requests[-1]
         self.assertEqual([c["id"] for c in sent[2]["tool_calls"]], ["a", "b"])
         self.assertEqual([m["tool_call_id"] for m in sent[3:5]], ["a", "b"])
+
+    async def test_tool_calls_as_gemini_sends_them(self):
+        # Each call whole in its own chunk, without an index. Only the first has the signature,
+        # and Gemini refuses the next request if it doesn't get it back.
+        signature = {"google": {"thought_signature": "EqQB"}}
+        gemini = FakeStream(
+            chunk(tool_calls=[piece(None, "a", "get_booking", json.dumps(LOOKUP), extra_content=signature)]),
+            chunk(tool_calls=[piece(None, "b", "get_flight_status", '{"flight_number": "QS-101"}')]),
+            chunk(finish_reason="stop"),
+        )
+        events = await self.stream(LAST_NAME, gemini, says("Both"))
+        self.assertEqual([data["tool"] for name, data in events if name == "tool_result"], ["get_booking", "get_flight_status"])
+        first, second = self.requests[-1][2]["tool_calls"]
+        self.assertEqual((first["id"], first["extra_content"]), ("a", signature))
+        self.assertEqual(second["id"], "b")
+        self.assertNotIn("extra_content", second)
+
+        # It is stored too: the next turn sends the same messages again.
+        await self.stream("Thanks", says("Bye"), session_id=events[-1][1]["session_id"])
+        self.assertEqual(self.requests[-1][2]["tool_calls"], [first, second])
+
+    async def test_reached_limit_is_explained(self):
+        response = httpx.Response(429, request=httpx.Request("POST", "http://secret-host"))
+        limit = RateLimitError("quota of secret-project", response=response, body=None)
+        self.assertEqual(await self.stream("Hi", limit), [("error", {"detail": BUSY})])
+        plain = await self.send("Hi", limit)
+        self.assertEqual((plain.status_code, plain.json()), (429, {"detail": BUSY}))
+        await self.assert_nothing_stored()
 
     async def test_text_before_a_tool_call_is_not_part_of_the_reply(self):
         call = calls("get_booking", **LOOKUP)

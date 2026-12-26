@@ -1,5 +1,5 @@
 """
-Tests that need PostgreSQL. The OpenAI client is always mocked.
+Tests that need PostgreSQL. The client of the model is always mocked.
 
 They run against their own database and wipe it before every test. Create it once
 with `createdb qanotsharq_test`. The URL is DATABASE_URL with the database name
@@ -26,4 +26,4 @@ def _test_database_url() -> str:
 
 # Must happen before anything imports app.config.
 os.environ["DATABASE_URL"] = _test_database_url()
-os.environ["OPENAI_API_KEY"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"

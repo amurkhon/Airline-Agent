@@ -1,13 +1,13 @@
 # QanotSharq AI Assistant
 
-AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and OpenAI.
+AI-powered customer service agent for QanotSharq Airlines ("Wings of the East"), built with FastAPI and Google Gemini.
 
 ## Tech Stack
 
 - **FastAPI** — async web framework
 - **SQLAlchemy** — async ORM
 - **PostgreSQL + pgvector** — relational storage and vector search
-- **OpenAI SDK** — LLM-powered conversational agent and tool calling
+- **Google Gemini** (through the OpenAI SDK) — LLM-powered conversational agent and tool calling
 - **Alembic** — database migrations
 
 ## Setup
@@ -43,7 +43,7 @@ The API will be available at `http://localhost:8000`.
 
 ## Roadmap
 
-- **Phase 1 — Tool Calling**: Core agent loop with OpenAI function/tool calling for flight search, flight status, and booking lookup/cancellation.
+- **Phase 1 — Tool Calling**: Core agent loop with function/tool calling for flight search, flight status, and booking lookup/cancellation.
 - **Phase 2 — RAG**: Retrieval-augmented generation over airline policies, FAQs, and documentation using pgvector.
 - **Phase 3 — Memory**: Persistent conversation memory and passenger context across sessions.
 - **Phase 4 — Multi-model**: Support for multiple LLM providers/models with routing and fallback.

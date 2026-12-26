@@ -12,7 +12,7 @@ class DebugRoutesTest(unittest.TestCase):
     def paths(self, debug: str) -> str:
         # A new process, because the routes are added when app.main is imported.
         env = {**os.environ, "DATABASE_URL": "postgresql+asyncpg://test:test@localhost/test",
-               "OPENAI_API_KEY": "test", "DEBUG": debug}
+               "GEMINI_API_KEY": "test", "DEBUG": debug}
         code = "from app.main import app; print(*app.openapi()['paths'])"
         return subprocess.run([sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True).stdout
 

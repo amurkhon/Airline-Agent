@@ -10,6 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from openai import RateLimitError
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 UNAVAILABLE = "The assistant is temporarily unavailable. Please try again."
+BUSY = "The assistant is getting too many questions right now. Please try again in a few minutes."
 
 
 class ChatRequest(BaseModel):
@@ -109,8 +111,11 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         async with aclosing(_run_turn(db, request, http_request)) as events:
             async for event in events:
                 pass
+    except RateLimitError as e:
+        logger.warning("Model limit reached: %s", e)
+        raise HTTPException(status_code=429, detail=BUSY) from e
     except Exception as e:
-        # Log the full error server-side; never echo internal details (DB/OpenAI
+        # Log the full error server-side; never echo internal details (DB/model
         # error text, hostnames, keys in URLs) back to the client.
         logger.exception("Chat request failed")
         raise HTTPException(status_code=500, detail=UNAVAILABLE) from e
@@ -129,6 +134,9 @@ async def _stream_turn(request: ChatRequest, http_request: Request) -> AsyncGene
         async with async_session() as db, aclosing(_run_turn(db, request, http_request)) as events:
             async for event in events:
                 yield _sse(event)
+    except RateLimitError as e:
+        logger.warning("Model limit reached: %s", e)
+        yield _sse({"type": "error", "detail": BUSY})
     except Exception:
         # The 200 status is already sent, so the error has to be an event.
         logger.exception("Chat stream failed")

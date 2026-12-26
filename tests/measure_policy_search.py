@@ -1,6 +1,6 @@
 """
 Measures the real policy search: is the right section in the top 5?
-Not a unittest. Needs the indexed development database and an OpenAI key (embeddings only, far below 1 cent).
+Not a unittest. Needs the indexed development database and a Gemini key (embeddings only: 92, and the free tier allows 100 a minute).
 Run: python -m tests.measure_policy_search
 
 MIN_SIMILARITY was chosen with the TUNING questions. The result that counts is that of TEST,

@@ -8,9 +8,9 @@ def chunk(content=None, tool_calls=None, finish_reason=None) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)], usage=None)
 
 
-def piece(index: int, id=None, name=None, arguments=None) -> SimpleNamespace:
+def piece(index: int | None, id=None, name=None, arguments=None, **extra) -> SimpleNamespace:
     """A part of a tool call."""
-    return SimpleNamespace(index=index, id=id, function=SimpleNamespace(name=name, arguments=arguments))
+    return SimpleNamespace(index=index, id=id, function=SimpleNamespace(name=name, arguments=arguments), **extra)
 
 
 class FakeStream:

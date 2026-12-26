@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete
 
+from app import clock
 from app.db.database import async_session
 from app.models import Airport, Booking, ChatSession, FailedLookup, Flight, Passenger
 
@@ -100,7 +101,7 @@ def seat_counts(aircraft: str) -> tuple[int, int]:
 
 
 def build_flights(airport_tz: dict[str, str]) -> list[Flight]:
-    now = datetime.now(ZoneInfo("UTC"))
+    now = clock.now()
     today = now.date()
     flights = []
 
@@ -162,7 +163,7 @@ def random_seat(fare_class: str) -> str:
 
 
 def build_bookings(passengers: list[Passenger], flights: list[Flight]) -> list[Booking]:
-    now = datetime.now(ZoneInfo("UTC"))
+    now = clock.now()
     used_pnrs: set[str] = set()
 
     aziz = next(p for p in passengers if p.first_name == "Aziz" and p.last_name == "Karimov")

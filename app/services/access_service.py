@@ -2,13 +2,14 @@
 
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import clock
 from app.db.database import short_session
 from app.models import Booking, BookingPassenger, FailedLookup, Passenger, VerifiedBooking
 
@@ -57,7 +58,7 @@ async def check_booking_access(
         await db.execute(select(func.pg_advisory_xact_lock(1, func.hashtext(client_ip))))
         await db.execute(select(func.pg_advisory_xact_lock(2, func.hashtext(str(session_id)))))
 
-        window_start = datetime.now(UTC) - ATTEMPT_WINDOW
+        window_start = clock.now() - ATTEMPT_WINDOW
         for condition, limit in (
             (FailedLookup.session_id == session_id, MAX_FAILURES_PER_SESSION),
             (FailedLookup.ip == client_ip, MAX_FAILURES_PER_IP),

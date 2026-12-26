@@ -9,7 +9,8 @@ from app.services.policy_service import search_policies
 # Do not mention the reply language here, see FLIGHTS_SHOWN_NOTE in prompts.py.
 POLICY_NOTE = (
     "Answer only with what these sections say and name the section you used. Some of them may be about "
-    "something else. If none answers the question, say that you don't have this information."
+    "something else. If none answers the question, say that you don't have this information. "
+    "If a fee is per kilogram, per item or per flight and the user said how many, also give the total."
 )
 NOTHING_FOUND = (
     "The policy documents say nothing about this. Say that you don't have this information. Do not guess."

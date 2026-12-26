@@ -1,19 +1,21 @@
 """
-Policy documents: splitting, merging of the two rankings, and facts that must match the code.
-No database or OpenAI key needed.
+Policy documents: splitting, embedding, and facts that must match the code.
+No database or API key needed.
 Run: python -m unittest tests.test_policies -v
 """
 import os
 import re
 import unittest
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
-os.environ["OPENAI_API_KEY"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"
 
+from app.services import embeddings  # noqa: E402
 from app.db.index_policies import POLICIES_DIR, load_documents, split_document  # noqa: E402
 from app.services.booking_service import REFUND_RULES  # noqa: E402
-from app.services.policy_service import merge_ranks  # noqa: E402
 
 DOCUMENT = """# Pets policy
 
@@ -69,13 +71,18 @@ class DocumentsTest(unittest.TestCase):
         self.assertIn("| Business | 40 kg |", section("Checked baggage allowance"))
 
 
-class MergeTest(unittest.TestCase):
-    def test_found_by_both_beats_first_in_one(self):
-        self.assertEqual(merge_ranks([1, 2, 3], [4, 2])[0], 2)
+class EmbeddingTest(unittest.IsolatedAsyncioTestCase):
+    async def embed(self, *indexes) -> list[list[float]]:
+        data = [SimpleNamespace(index=index, embedding=[float(i)]) for i, index in enumerate(indexes)]
+        create = AsyncMock(return_value=SimpleNamespace(data=data))
+        with patch.object(embeddings, "client", SimpleNamespace(embeddings=SimpleNamespace(create=create))):
+            return await embeddings.embed(["text"] * len(indexes))
 
-    def test_one_empty_ranking_keeps_the_other(self):
-        self.assertEqual(merge_ranks([3, 1], []), [3, 1])
-        self.assertEqual(merge_ranks([], []), [])
+    async def test_vectors_are_in_the_order_of_the_texts(self):
+        self.assertEqual(await self.embed(1, 0), [[1.0], [0.0]])
+
+    async def test_gemini_leaves_out_the_index_of_the_first(self):
+        self.assertEqual(await self.embed(None, 1, 2), [[0.0], [1.0], [2.0]])
 
 
 if __name__ == "__main__":

@@ -1,12 +1,13 @@
 """Preparing a cancellation. Nothing here changes a booking, so the agent may use it."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import clock
 from app.models import PendingCancellation
 from app.services.access_service import is_verified
 from app.services.booking_service import flight_to_dict, get_cancellation_error, get_refund, load_booking, passenger_names
@@ -25,7 +26,7 @@ async def request_cancellation(db: AsyncSession, session_id: uuid.UUID, pnr_code
     if error:
         return {"success": False, "error": error}
 
-    now = datetime.now(UTC)
+    now = clock.now()
     # Only the newest request for a booking stays active.
     await db.execute(
         update(PendingCancellation)
@@ -55,7 +56,7 @@ async def request_cancellation(db: AsyncSession, session_id: uuid.UUID, pnr_code
 
 
 def _current_status(pending: PendingCancellation) -> str:
-    if pending.status == "pending" and pending.expires_at <= datetime.now(UTC):
+    if pending.status == "pending" and pending.expires_at <= clock.now():
         return "expired"
     return pending.status
 

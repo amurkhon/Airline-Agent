@@ -53,6 +53,8 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.http.aclose)
 
     async def _create(self, messages, **_):
+        # Gemini drops the whole system prompt without an error if another system message follows.
+        assert [i for i, m in enumerate(messages) if m["role"] == "system"] == [0], "one system message, the first"
         self.requests.append(copy.deepcopy(messages))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):

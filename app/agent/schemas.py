@@ -175,7 +175,7 @@ TOOLS = [
             "description": (
                 "Search QanotSharq's policy documents: baggage, allowed and forbidden items, refunds and changes, "
                 "correcting a name, check-in, documents, "
-                "seats, delays and compensation, children, pets, special assistance and medicine. Use for "
+                "seats, delays (meals, hotel, compensation), children, pets, special assistance and medicine. Use for "
                 "every question about a rule, limit, fee or service."
             ),
             "parameters": {

@@ -1,19 +1,16 @@
-from typing import Optional
-
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Computed, Integer, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy import Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
 
-EMBEDDING_DIMENSIONS = 1536
+EMBEDDING_DIMENSIONS = 1536  # asked for in embeddings.py; the model's own size is 3072
 
 
 class PolicyChunk(Base):
     """One section of a policy document. Written only by app/db/index_policies.py.
 
-    No vector or full-text index: PostgreSQL reads a few dozen rows faster without one.
+    No vector index: PostgreSQL reads a few dozen rows faster without it.
     """
 
     __tablename__ = "policy_chunks"
@@ -27,6 +24,3 @@ class PolicyChunk(Base):
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS), nullable=False)
-    search_vector: Mapped[Optional[str]] = mapped_column(
-        TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
-    )

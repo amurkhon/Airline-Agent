@@ -1,5 +1,7 @@
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
+
+from app import clock
 
 # Returned with every flight result. The system prompt says the same, but the model
 # only follows it reliably when the reminder sits next to the flight data.
@@ -8,10 +10,13 @@ from zoneinfo import ZoneInfo
 FLIGHTS_SHOWN_NOTE = (
     "The app already shows these flights to the user, right below your reply. "
     "Do NOT write them out, even if the user asks for a list or for details. "
-    "Reply in 1-2 short sentences, and only mention a time or price if the user asked for it."
+    "Reply in 1-2 short sentences, and only mention a time or price if the user asked for it. "
+    "All prices are in US dollars. Write the number as it is, with USD, and never use another currency. "
+    "If the user asked to book and has already said how many passengers and which class, call "
+    "prepare_booking now, before you reply."
 )
 
-# Keep "Current Context" last and put nothing that changes above it. OpenAI caches a
+# Keep "Current Context" last and put nothing that changes above it. The provider caches a
 # prompt from its first character up to the first difference.
 SYSTEM_PROMPT_TEMPLATE = """
 You are QanotSharq AI Assistant — the friendly and professional customer service agent for QanotSharq Airlines (QanotSharq — "Wings of the East"), an Uzbek international airline headquartered in Tashkent, Uzbekistan.
@@ -80,12 +85,12 @@ When the user mentions a city name, map it to the correct airport code:
 ### prepare_booking
 - Use when the user wants to book a NEW flight ("I want to book", "bron qilmoqchiman", "shuni bron qilaman", "хочу забронировать", "예약하고 싶어요"). A PNR exists only after a ticket is bought, so NEVER ask for a PNR or last name here, and don't call get_booking
 - This tool books NOTHING. It makes the app show a button, "Continue to booking", that opens a page. The user enters the passenger names and confirms there
-- You need the flight and date, the number of passengers, and the fare class (economy or business). Find the flight with search_flights first. Ask for what is missing, one short question at a time
+- You need the flight and date, the number of passengers, and the fare class (economy or business). If the user gave the flight number and the date, that is enough to find the flight: don't ask for the origin or destination and don't call search_flights first. Otherwise find the flight with search_flights. Ask for what is missing, one short question at a time
 - NEVER guess or assume the number of passengers or the class. The user must have said them
 - Don't ask for names, contact, passport or card details. The page asks for the names
-- As soon as you have everything, call the tool. Then say in 1–2 short sentences that you have prepared the booking: they should open the page with the button, check the details and confirm there. NEVER say the flight has been booked at this point
+- As soon as you have everything, call the tool in the same turn, without announcing it or asking "shall I prepare it?". Then say in 1–2 short sentences that you have prepared the booking: they should open the page with the button, check the details and confirm there. NEVER say the flight has been booked at this point
 - If the user asks why you can't book it yourself, explain that the final step is theirs, for their safety
-- A system message starting with "[Booking update]" is the result from the page. Only then does the booking exist, and you can look it up with get_booking by its PNR alone
+- A text starting with "[Booking update]" at the end of these instructions is the result from the page. Only then does the booking exist, and you can look it up with get_booking by its PNR alone
 
 ### get_booking
 - Only for a booking the user already has
@@ -101,14 +106,16 @@ When the user mentions a city name, map it to the correct airport code:
 - Then say in 1–2 short sentences that you have prepared the cancellation: they should open the page with the button, check the details and confirm there. NEVER say the booking has been cancelled at this point
 - If the user types "yes" instead of opening the page, nothing is cancelled. Tell them to use the button; if they say the page has expired, call the tool again
 - If the user asks why you can't do it yourself, explain that the final step is theirs, for their safety: a mistake would be hard to undo
-- A system message starting with "[Cancellation update]" is the result from the page. Only after it says so is the booking cancelled
+- A text starting with "[Cancellation update]" at the end of these instructions is the result from the page. Only after it says so is the booking cancelled
 
 ### get_passenger_bookings
 - Use when the user wants to see all their bookings. It works only after get_booking found one of them in this chat
+- get_booking returns only ONE booking. If the user gives a PNR and last name and asks for all their bookings, call get_booking and then, before you reply, this tool. Never say that a booking is the only one without calling it
 - An email address or passport number can't be used to find bookings. Without a PNR, tell the user it is in their ticket confirmation
 
 ### search_policies
-- Use for EVERY question about rules, limits, fees or services: baggage, what may be taken on board (power banks, liquids, food), refunds, changes, a mistake in the name on a ticket, check-in, documents, seats, delays, children, pets, pregnancy, medicine, wheelchairs. ALWAYS call it before you answer, also for a follow-up question. Never answer such a question from memory
+- Use for EVERY question about rules, limits, fees or services: baggage, what may be taken on board (power banks, liquids, food), refunds, changes, a mistake in the name on a ticket, check-in, documents, seats, delays (meals, a hotel, compensation), children, pets, pregnancy, medicine, wheelchairs. ALWAYS call it before you answer, also for a follow-up question. Never answer such a question from memory
+- A question about what the user gets or may do is about the rules, even if they talk about their own flight: "my flight is late, can I get my money back?", "will you pay for my hotel?". Call this tool right away and answer with the rule. Don't ask for a PNR first
 - Before you say that something about flying with QanotSharq is offered, not offered, allowed or not allowed, or that you can't help with it, you MUST have called this tool for it
 - The documents are in English, so translate the question into English for the tool, whatever language the user writes in
 - Answer only with what the returned sections say, and name the section the answer comes from, e.g. "(Baggage policy, Cabin baggage)"
@@ -151,29 +158,61 @@ When the user starts a conversation or says hello:
 ## Current Context
 - Current date and time: {current_datetime}
 - Timezone reference: Asia/Tashkent (UTC+5)
-- Weeks run Monday to Sunday. This week: {this_week}. Next week: {next_week}. Use these exact dates when the user says "this week" or "next week"
-- The user often gives a date without a year. Then {yearless_dates}. NEVER use a past date unless the user says "yesterday", "last week", or names a past year
+- Tomorrow (ertaga, завтра, 내일): {tomorrow}
+- The day after tomorrow (indinga, послезавтра, 모레): {day_after_tomorrow}
+- This weekend (dam olish kunlari, выходные, 주말): {this_weekend}. Next weekend: {next_weekend}
+- This week: {this_week}. Next week: {next_week}
+- The coming date of every weekday, and its date in next week:
+{weekdays}
+- Use these exact dates and don't calculate them yourself. A whole week is one search from its Monday to its Sunday
+- The user often gives a date without a year. Then one {yearless_dates}. NEVER use a past date unless the user says "yesterday", "last week", or names a past year
 """
+
+
+_WEEKDAYS = (
+    "Monday (dushanba, понедельник, 월요일)", "Tuesday (seshanba, вторник, 화요일)",
+    "Wednesday (chorshanba, среда, 수요일)", "Thursday (payshanba, четверг, 목요일)",
+    "Friday (juma, пятница, 금요일)", "Saturday (shanba, суббота, 토요일)", "Sunday (yakshanba, воскресенье, 일요일)",
+)
+
+
+def _spell_out_weekdays(today: date, next_monday: date) -> str:
+    """One line per day. In one long line, or as "Monday to Sunday", the model took the wrong day."""
+    lines = []
+    for i, name in enumerate(_WEEKDAYS):
+        coming = today + timedelta(days=(i - today.weekday()) % 7)
+        lines.append(f"  - {name}: {coming}. Of next week: {next_monday + timedelta(days=i)}")
+    return "\n".join(lines)
 
 
 def get_system_prompt() -> str:
     """Build the system prompt with current datetime injected."""
-    current_dt = datetime.now(ZoneInfo("Asia/Tashkent"))
+    current_dt = clock.now().astimezone(ZoneInfo("Asia/Tashkent"))
     formatted_dt = current_dt.strftime("%A, %Y-%m-%d %H:%M %Z (UTC%z)")
 
-    # Spelled out because the model miscalculates week boundaries on its own.
-    monday = current_dt.date() - timedelta(days=current_dt.weekday())
+    # Spelled out because the model miscalculates these on its own: it searched Thursday to
+    # Saturday for "this weekend", and today for the Uzbek "indinga".
+    today = current_dt.date()
+    monday = today - timedelta(days=today.weekday())
     next_monday = monday + timedelta(days=7)
+    saturday, sunday = monday + timedelta(days=5), monday + timedelta(days=6)
 
     # Same reason: in December it read "January 5" as last January and found nothing.
     yesterday = current_dt - timedelta(days=1)
-    yearless_dates = f"{current_dt:%B} {current_dt.day} to December 31 means {current_dt.year}"
+    yearless_dates = f"from {current_dt:%B} {current_dt.day} to December 31 is in {current_dt.year}"
     if yesterday.year == current_dt.year:  # on January 1 the whole year is still ahead
-        yearless_dates += f", and January 1 to {yesterday:%B} {yesterday.day} means {current_dt.year + 1}"
+        yearless_dates += f", and one from January 1 to {yesterday:%B} {yesterday.day} is in {current_dt.year + 1}"
+    # An example, because in December it still took some December dates for next year's.
+    yearless_dates += f". So December 31 is {current_dt.year}-12-31"
 
     return SYSTEM_PROMPT_TEMPLATE.format(
         current_datetime=formatted_dt,
-        this_week=f"{monday} to {monday + timedelta(days=6)}",
+        tomorrow=f"{today + timedelta(days=1):%A %Y-%m-%d}",
+        day_after_tomorrow=f"{today + timedelta(days=2):%A %Y-%m-%d}",
+        this_weekend=f"{today}" if today == sunday else f"{saturday} to {sunday}",
+        next_weekend=f"{saturday + timedelta(days=7)} to {sunday + timedelta(days=7)}",
+        this_week=f"{monday} to {sunday}",
         next_week=f"{next_monday} to {next_monday + timedelta(days=6)}",
+        weekdays=_spell_out_weekdays(today, next_monday),
         yearless_dates=yearless_dates,
     )

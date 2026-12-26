@@ -1,7 +1,7 @@
 """Business logic for looking up bookings. Changing them is in booking_write_service.py."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -10,6 +10,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import clock
 from app.models import Booking, Flight, Passenger, VerifiedBooking
 
 
@@ -88,7 +89,7 @@ def get_cancellation_error(booking: Optional[Booking]) -> Optional[str]:
         return "Booking not found"
     if booking.status == "cancelled":
         return "Booking is already cancelled"
-    if booking.flight.departure_time <= datetime.now(UTC):
+    if booking.flight.departure_time <= clock.now():
         return "Cannot cancel — flight has already departed"
     return None
 
@@ -107,7 +108,7 @@ def get_refund(booking: Booking, now: Optional[datetime] = None) -> Decimal:
     price = booking.total_price or Decimal(0)
     if booking.flight.status == "cancelled":  # by the airline
         return price
-    time_left = booking.flight.departure_time - (now or datetime.now(UTC))
+    time_left = booking.flight.departure_time - (now or clock.now())
     percent = next((rule[booking.fare_class] for at_least, rule in REFUND_RULES if time_left >= at_least), 0)
     return (price * percent / 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
 

@@ -10,7 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
-os.environ["OPENAI_API_KEY"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"
 
 from app.services.booking_service import get_refund  # noqa: E402
 

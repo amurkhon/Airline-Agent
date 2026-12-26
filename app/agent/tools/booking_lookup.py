@@ -23,7 +23,8 @@ ASK_FOR_PASSPORT_NAME = {
 BOOKING_SHOWN_NOTE = (
     "The app already shows this booking to the user, right below your reply. Do NOT write its details "
     "or the passenger's name out. Reply in 1-2 short sentences. If the user asked something specific, "
-    "answer only that."
+    "answer only that. This is only ONE booking, the passenger may have more: if the user asked for all "
+    "bookings, call get_passenger_bookings now, before you reply."
 )
 
 

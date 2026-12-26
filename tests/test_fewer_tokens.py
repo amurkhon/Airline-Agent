@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 # app.config requires these at import time. Nothing here connects to either.
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
-os.environ["OPENAI_API_KEY"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"
 
 from app.agent import agent  # noqa: E402
 from app.agent.prompts import get_system_prompt  # noqa: E402
@@ -26,8 +26,7 @@ SHORT_FIELDS = {
 
 
 def prompt_at(*when: int) -> str:
-    with patch("app.agent.prompts.datetime") as clock:
-        clock.now.return_value = datetime(*when, tzinfo=ZoneInfo("Asia/Tashkent"))
+    with patch("app.clock.now", return_value=datetime(*when, tzinfo=ZoneInfo("Asia/Tashkent"))):
         return get_system_prompt()
 
 
@@ -66,6 +65,42 @@ class SystemPromptTest(unittest.TestCase):
 
     def test_prompt_is_identical_within_one_minute(self):
         self.assertEqual(prompt_at(2026, 12, 22, 14, 30, 5), prompt_at(2026, 12, 22, 14, 30, 42))
+
+
+    def test_every_weekday_has_its_date(self):
+        context = prompt_at(2026, 12, 30, 10, 0).split("## Current Context")[1]  # a Wednesday
+        for line in (
+            "- This week: 2026-12-28 to 2027-01-03. Next week: 2027-01-04 to 2027-01-10",
+            "  - Monday (dushanba, понедельник, 월요일): 2027-01-04. Of next week: 2027-01-04",  # this week's is over
+            "  - Wednesday (chorshanba, среда, 수요일): 2026-12-30. Of next week: 2027-01-06",
+            "  - Friday (juma, пятница, 금요일): 2027-01-01. Of next week: 2027-01-08",
+            "  - Sunday (yakshanba, воскресенье, 일요일): 2027-01-03. Of next week: 2027-01-10",
+        ):
+            self.assertIn(line + "\n", context)
+
+    def test_dates_without_a_year(self):
+        for now, rule in [
+            ((2026, 12, 2, 10, 0), "from December 2 to December 31 is in 2026, and one from January 1 to December 1 is in 2027. "
+                                   "So December 31 is 2026-12-31"),
+            ((2027, 1, 1, 10, 0), "from January 1 to December 31 is in 2027. So December 31 is 2027-12-31"),
+        ]:
+            self.assertIn(rule, prompt_at(*now).split("## Current Context")[1])
+
+    def test_dates_the_model_miscalculates_are_spelled_out(self):
+        for now, tomorrow, day_after, weekend, next_weekend in [
+            ((2026, 12, 2, 10, 0), "Thursday 2026-12-03", "Friday 2026-12-04",
+             "2026-12-05 to 2026-12-06", "2026-12-12 to 2026-12-13"),
+            # On Saturday and Sunday the weekend is the one that is going on, without the day that is over.
+            ((2026, 12, 5, 10, 0), "Sunday 2026-12-06", "Monday 2026-12-07",
+             "2026-12-05 to 2026-12-06", "2026-12-12 to 2026-12-13"),
+            ((2026, 12, 6, 10, 0), "Monday 2026-12-07", "Tuesday 2026-12-08", "2026-12-06", "2026-12-12 to 2026-12-13"),
+            ((2026, 12, 31, 10, 0), "Friday 2027-01-01", "Saturday 2027-01-02",
+             "2027-01-02 to 2027-01-03", "2027-01-09 to 2027-01-10"),
+        ]:
+            context = prompt_at(*now).split("## Current Context")[1]
+            self.assertIn(f"Tomorrow (ertaga, завтра, 내일): {tomorrow}\n", context)
+            self.assertIn(f"The day after tomorrow (indinga, послезавтра, 모레): {day_after}\n", context)
+            self.assertIn(f"This weekend (dam olish kunlari, выходные, 주말): {weekend}. Next weekend: {next_weekend}\n", context)
 
 
 class SearchResultTest(unittest.IsolatedAsyncioTestCase):
@@ -122,6 +157,21 @@ class UsageLogTest(unittest.IsolatedAsyncioTestCase):
         ))
         for text in ("prompt_tokens=2500", "cached_tokens=2048", "completion_tokens=40"):
             self.assertIn(text, output)
+
+    async def test_a_running_total_in_every_chunk_is_logged_once(self):
+        # Gemini sends the usage so far with every chunk, OpenAI only once at the end.
+        def usage(completion: int) -> SimpleNamespace:
+            return SimpleNamespace(prompt_tokens=100, completion_tokens=completion, prompt_tokens_details=None)
+
+        stream = says("Hello")
+        for i, item in enumerate(stream.chunks, start=1):
+            item.usage = usage(i)
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=AsyncMock(return_value=stream))))
+        with patch.object(agent, "client", client), self.assertLogs(agent.logger, "INFO") as logs:
+            await agent.run_agent(MagicMock(), "Hello")
+        lines = [line for line in logs.output if "prompt_tokens" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(f"completion_tokens={len(stream.chunks)}", lines[0])
 
     async def test_missing_cache_details_count_as_zero(self):
         output = await self.log_for(SimpleNamespace(

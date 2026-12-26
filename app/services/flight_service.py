@@ -1,7 +1,7 @@
 """Business logic for querying flight data."""
 
 import re
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import clock
 from app.models import Airport, Flight
 
 
@@ -149,7 +150,7 @@ async def get_flight_status(db: AsyncSession, flight_number: str, date: Optional
         result = await db.execute(base)
         flight = next((f for f in result.scalars().all() if _local_date(f) == target_date), None)
     else:
-        now = datetime.now(UTC)
+        now = clock.now()
         upcoming_stmt = base.where(Flight.departure_time >= now).order_by(Flight.departure_time.asc()).limit(1)
         result = await db.execute(upcoming_stmt)
         flight = result.scalar_one_or_none()

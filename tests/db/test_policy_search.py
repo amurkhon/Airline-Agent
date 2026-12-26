@@ -102,16 +102,6 @@ class PolicySearchTest(DatabaseTestCase):
         await self.index(BAGS, PETS, DESK)
         self.assertEqual((await self.search("suitcase 20 kg"))[0], "Bags")
 
-    async def test_words_find_what_the_vectors_rank_low(self):
-        await self.index(BAGS, PETS, DESK)
-        [desk] = await fake_embed([DESK["content"]])
-        self.embed.side_effect = None
-        self.embed.return_value = [desk]  # the vector search is sure that it's about the desk
-        with patch.object(policy_service, "MIN_SIMILARITY", 0):
-            # Not every word of the question is in the chunk, and "cats" is another form of the word.
-            found = await self.search("Are cats allowed on board?")
-        self.assertEqual(found[0], "Pets")
-
     async def test_nothing_relevant_gives_nothing(self):
         await self.index(BAGS, PETS)
         for query in ("quantum physics", "???", "the of and", "' | ! & ("):

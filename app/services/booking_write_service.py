@@ -7,13 +7,14 @@ tests/db/test_cancellation.py checks that.
 import secrets
 import string
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import clock
 from app.models import Booking, BookingPassenger, Flight, Passenger, PendingCancellation
 from app.services.access_service import mark_verified
 from app.services.booking_offer_service import get_offer_error, get_total_price
@@ -123,7 +124,7 @@ async def answer_cancellation(
         raise Refused(404, "Cancellation request not found")
     if pending.status != "pending":
         return
-    if pending.expires_at <= datetime.now(UTC):
+    if pending.expires_at <= clock.now():
         raise Refused(410, "This request has expired. Please ask the assistant again.")
 
     if confirmed:
@@ -136,7 +137,7 @@ async def answer_cancellation(
             raise Refused(409, "The refund has changed. Please check the new amount.", refund_amount=float(refund))
 
         booking.status = "cancelled"
-        booking.cancelled_at = datetime.now(UTC)
+        booking.cancelled_at = clock.now()
         flight = (await db.execute(
             select(Flight).where(Flight.id == booking.flight_id).with_for_update(key_share=True)
             .execution_options(populate_existing=True)
@@ -149,5 +150,5 @@ async def answer_cancellation(
         pending.status = "kept"
         outcome = f"The user chose to keep booking {pending.pnr_code}. It was not cancelled."
 
-    # Only the server can write a system message, so the model can trust this one.
+    # Only the server can write a system message, so the model can trust this one (see _merge_system_messages).
     await add_messages(db, session_id, [{"role": "system", "content": f"[Cancellation update] {outcome}"}])

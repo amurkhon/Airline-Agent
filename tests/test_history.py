@@ -7,7 +7,7 @@ import unittest
 
 # app.config requires these at import time. Nothing here connects to either.
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@localhost/test"
-os.environ["OPENAI_API_KEY"] = "test"
+os.environ["GEMINI_API_KEY"] = "test"
 
 from app.agent.agent import MAX_HISTORY_MESSAGES, _truncate_history  # noqa: E402
 
