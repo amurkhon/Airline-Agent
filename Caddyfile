@@ -1,0 +1,10 @@
+# HTTPS for docker-compose.prod.yml. Caddy gets the certificate and renews it by itself.
+# It writes the visitor's address into X-Forwarded-For and drops what the visitor sent there.
+{$DOMAIN} {
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

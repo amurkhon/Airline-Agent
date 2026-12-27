@@ -165,7 +165,10 @@ Asking again in the same session expires the older request for that booking. The
 - `docker-compose.yml`: `db` (pgvector) → `setup` runs `prepare.sh` once → `api`. `prepare.sh` is safe to repeat: migrations, `seed --if-empty`, the daily job, the policy index. It is also what a host has to run before a new version starts. A wrong Gemini key fails there, so the API doesn't start.
 - `.dockerignore` lets in only what it names. A new top folder or file that the app needs at runtime must be added there.
 - The image needs no `.env`: settings come from the environment, and `PORT` sets the port.
-- The versions of PostgreSQL and pgvector are in `docker-compose.yml` and in `ci.yml`: change both together.
+- The versions of PostgreSQL and pgvector are in `docker-compose.yml`, `docker-compose.prod.yml` and `ci.yml`: change them together.
+- **`docker-compose.prod.yml` is the whole site on a server** (README.md, "Put it on a server"): the same `db`, `setup` and `api`, plus `daily` (the job, every hour), `web` (the frontend repo, `FRONTEND_DIR`) and `caddy` (HTTPS). One domain: `/api/*` goes to the API, everything else to the page, so other paths of the API, such as `/docs`, aren't public. A new route must start with `/api`.
+- `DEBUG`, `ALLOWED_ORIGINS` and `TRUSTED_PROXIES` are fixed in that file, not in `.env`, so nobody can forget them. Caddy replaces the `X-Forwarded-For` of a visitor, so with another proxy in front of it, such as Cloudflare, Caddy's `trusted_proxies` and `TRUSTED_PROXIES` both have to change.
+- The frontend image has the API's address built in (`NEXT_PUBLIC_API_URL`): another domain needs a new build.
 
 ### The daily job (`app/db/daily.py`)
 
@@ -178,6 +181,7 @@ Asking again in the same session expires the older request for that booking. The
 
 - Services return plain JSON-safe dicts: `Decimal` → `float`, datetimes → ISO strings. They never return ORM objects.
 - Models: `Airport` (PK is the 3-letter `code`, has an IANA `timezone`), `Flight`, `Passenger`, `Booking` (unique `pnr_code`), `BookingPassenger`, `ChatSession`, `Conversation` (one row per message), `PendingCancellation`, `VerifiedBooking`, `FailedLookup`, `PolicyChunk`, `RequestUsage`. Statuses are plain strings with no DB enum or CHECK constraint. Flight statuses: `scheduled`, `boarding`, `departed`, `arrived`, `delayed`, `cancelled`. Booking statuses: `confirmed`, `cancelled`, `checked_in`, `completed`. Pending cancellation statuses: `pending`, `cancelled`, `kept`; `expired` is computed from `expires_at`.
+- Every engine gets `_OPTIONS` from `app/db/database.py`: no values of a query in errors, and a check for connections that a restart of PostgreSQL closed. Without the check the first request after a restart got a 500.
 - Migrations live in `alembic/versions/` and are committed. `alembic/env.py` is wired to `Base.metadata` and reads the URL from `settings`.
 
 ### Evaluation (`evals/`)

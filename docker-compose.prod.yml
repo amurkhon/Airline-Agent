@@ -1,0 +1,104 @@
+# The whole site on a server: database, API, hourly job, chat page and HTTPS.
+# How to use it: "Put it on a server" in README.md. The settings are in .env, see .env.prod.example.
+name: qanotsharq
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}  # otherwise the logs fill the disk one day
+
+x-app: &app
+  image: qanotsharq-api
+  logging: *logging
+  environment:
+    DATABASE_URL: postgresql+asyncpg://postgres:${DB_PASSWORD:?Set DB_PASSWORD in .env}@db:5432/qanotsharq
+    GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env}
+    ALLOWED_ORIGINS: '["https://${DOMAIN:?Set DOMAIN in .env}"]'
+    DEBUG: "false"  # true would show every booking to anyone
+    TRUSTED_PROXIES: 1  # Caddy, or the Nginx of the server
+
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_DB: qanotsharq
+      POSTGRES_PASSWORD: ${DB_PASSWORD}  # only used when the database is created
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h: while the database is created, a server without a network runs for a moment
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d qanotsharq"]
+      interval: 2s
+      retries: 30
+
+  # Migrations, demo data, policy search. Runs before every new version and stops. Deletes nothing.
+  setup:
+    <<: *app
+    build: .
+    command: ./prepare.sh
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"  # only for a proxy on the server itself
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 5s
+      retries: 10
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # New flights and the demo booking, every hour. After an error, for example a database that is still
+  # starting, again in a minute.
+  daily:
+    <<: *app
+    restart: unless-stopped
+    init: true  # so that it stops at once
+    command: sh -c 'while true; do python -m app.db.daily && sleep 3600 || sleep 60; done'
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  web:
+    image: qanotsharq-web
+    build:
+      context: ${FRONTEND_DIR:-../Airline-AgentTemp}
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 5s
+      retries: 10
+
+  caddy:
+    image: caddy:2.11-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # the certificates
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  caddy-data:
